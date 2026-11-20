@@ -1,5 +1,10 @@
 import { describe, it, expect } from 'vitest';
-import { parseBatchLog, translateJapaneseBatchText, determineActionType } from '../packages/plugins/batch/src/utils/batch-parser.ts';
+import {
+  parseBatchLog,
+  translateJapaneseBatchText,
+  determineActionType,
+  updateBatchLogLine
+} from '../packages/plugins/batch/src/utils/batch-parser.ts';
 
 describe('Batch Log Parser & Visualizer', () => {
   const userSampleLog = `2026/10/21 12:33:36,INFO,stc.log.StcLog           ,init                ,batchLogはC:\\Users\\09204113161\\Desktop\\code\\Kaizen_Master_Maintenance\\src\\kaizen-master-maintenance\\mdw_corepkggaibuif-compmaruai-batch\\batch\\properties/stcliblog4j.propertiesで初期化に成功しました。
@@ -88,5 +93,30 @@ describe('Batch Log Parser & Visualizer', () => {
   it('translates Japanese terms into helpful Vietnamese explanations', () => {
     const trans = translateJapaneseBatchText('納品データ件数取得');
     expect(trans).toContain('giao hàng');
+  });
+
+  it('updates, splits, and removes lines cleanly with updateBatchLogLine', () => {
+    const rawWithLeadingBlank = '\n2026/10/21 12:33:36,INFO,commons.dao.BatchController,executeBatch,Step A start\n2026/10/21 12:33:37,INFO,commons.dao.BatchDaoInvoker,infoLog,9 rows';
+    const parsed = parseBatchLog(rawWithLeadingBlank);
+    expect(parsed.rawLines[0].lineNum).toBe(2);
+
+    const editedSingle = updateBatchLogLine(
+      rawWithLeadingBlank,
+      parsed.rawLines[1].lineNum,
+      '2026/10/21 12:33:38,INFO,commons.dao.BatchDaoInvoker,infoLog,42 rows'
+    );
+    expect(editedSingle).toBe(
+      '\n2026/10/21 12:33:36,INFO,commons.dao.BatchController,executeBatch,Step A start\n2026/10/21 12:33:38,INFO,commons.dao.BatchDaoInvoker,infoLog,42 rows'
+    );
+
+    const crlfRaw = 'line1\r\nline2\r\nline3';
+    const splicedMulti = updateBatchLogLine(crlfRaw, 2, 'line2a\nline2b');
+    expect(splicedMulti).toBe('line1\r\nline2a\r\nline2b\r\nline3');
+
+    const removedLine = updateBatchLogLine('line1\nline2\nline3', 2, '   ');
+    expect(removedLine).toBe('line1\nline3');
+
+    expect(updateBatchLogLine('line1\nline2', 0, 'x')).toBe('line1\nline2');
+    expect(updateBatchLogLine('line1\nline2', 99, 'x')).toBe('line1\nline2');
   });
 });

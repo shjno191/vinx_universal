@@ -238,7 +238,7 @@ onUnmounted(() => {
 
     <Teleport to="body">
       <transition name="fade">
-        <div v-if="showSettingsModal" class="modal-backdrop" @mousedown.self="showSettingsModal = false">
+        <div v-if="showSettingsModal" class="modal-backdrop" @click.self="showSettingsModal = false">
           <div class="settings-modal glass" :class="{ 'win95-modal': currentTheme === '95' }">
             <header class="modal-header">
               <span class="modal-title">Settings</span>

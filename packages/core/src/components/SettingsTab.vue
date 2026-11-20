@@ -1,6 +1,6 @@
 <script setup lang="ts">
-import { onMounted, watch } from 'vue';
-import { useSettings, useGlobalLoading, Icons, showSettingsTrigger, theme, useFileSystem } from '@vinx/sdk';
+import { onMounted, onBeforeUnmount, watch } from 'vue';
+import { useSettings, useGlobalLoading, Icons, showSettingsTrigger, theme } from '@vinx/sdk';
 import { invoke } from '@tauri-apps/api/core';
 
 const emit = defineEmits(['theme-changed']);
@@ -35,6 +35,42 @@ onMounted(() => {
   refreshSettings();
 });
 
+let configSaveTimer: ReturnType<typeof setTimeout> | null = null;
+
+const scheduleConfigSave = () => {
+  if (configSaveTimer) clearTimeout(configSaveTimer);
+  configSaveTimer = setTimeout(() => {
+    configSaveTimer = null;
+    saveSettings();
+  }, 250);
+};
+
+const flushConfigSave = () => {
+  if (configSaveTimer) {
+    clearTimeout(configSaveTimer);
+    configSaveTimer = null;
+  }
+  saveSettings();
+};
+
+const sanitizePathConfig = (p: any) => {
+  if (!p) return;
+  if (typeof p.jpNameCell === 'string') p.jpNameCell = p.jpNameCell.trim().toUpperCase();
+  if (typeof p.enNameCell === 'string') p.enNameCell = p.enNameCell.trim().toUpperCase();
+  if (typeof p.jpCol === 'string') p.jpCol = p.jpCol.trim().toUpperCase();
+  if (typeof p.physCol === 'string') p.physCol = p.physCol.trim().toUpperCase();
+  const parsedRow = parseInt(String(p.startRow ?? ''), 10);
+  p.startRow = Number.isFinite(parsedRow) && parsedRow >= 1 ? parsedRow : undefined;
+};
+
+onBeforeUnmount(() => {
+  if (configSaveTimer) {
+    clearTimeout(configSaveTimer);
+    configSaveTimer = null;
+    saveSettings();
+  }
+});
+
 const handleSaveAndEmit = async () => {
   await saveSettings();
   emit('theme-changed', theme.value);
@@ -42,17 +78,7 @@ const handleSaveAndEmit = async () => {
 
 const handleClearCache = async () => {
   try {
-    const configDir = await invoke<string>('get_app_config_dir');
-    const files = await invoke<string[]>('list_files_in_dir', { path: configDir, extension: 'json' });
-    const { writeFile } = useFileSystem();
-    let count = 0;
-    for (const file of files) {
-      const lower = file.toLowerCase();
-      if (!lower.endsWith('settings.json') && !lower.endsWith('history.json')) {
-        await writeFile(file, '{}');
-        count++;
-      }
-    }
+    const count = await invoke<number>('clear_translate_cache');
     alert(`Đã xóa ${count} file cache thành công! Vui lòng tải lại từ điển nếu cần thiết.`);
   } catch (err) {
     console.error(err);
@@ -216,11 +242,11 @@ watch(showSettingsTrigger, (val) => {
                       <div class="config-row">
                         <div class="config-input-group">
                           <label>Ô Tên JP (Logic)</label>
-                          <input type="text" v-model="p.jpNameCell" class="mini-input" placeholder="VD: A2" @change="saveSettings" />
+                          <input type="text" v-model="p.jpNameCell" class="mini-input" placeholder="VD: A2" @input="scheduleConfigSave" @change="() => { sanitizePathConfig(p); flushConfigSave(); }" />
                         </div>
                         <div class="config-input-group">
                           <label>Ô Tên EN (Vật lý)</label>
-                          <input type="text" v-model="p.enNameCell" class="mini-input" placeholder="VD: D2" @change="saveSettings" />
+                          <input type="text" v-model="p.enNameCell" class="mini-input" placeholder="VD: D2" @input="scheduleConfigSave" @change="() => { sanitizePathConfig(p); flushConfigSave(); }" />
                         </div>
                       </div>
                     </div>
@@ -230,15 +256,15 @@ watch(showSettingsTrigger, (val) => {
                       <div class="config-row">
                         <div class="config-input-group">
                           <label>Cột JP (Logic)</label>
-                          <input type="text" v-model="p.jpCol" class="mini-input" placeholder="VD: B" @change="saveSettings" />
+                          <input type="text" v-model="p.jpCol" class="mini-input" placeholder="VD: B" @input="scheduleConfigSave" @change="() => { sanitizePathConfig(p); flushConfigSave(); }" />
                         </div>
                         <div class="config-input-group">
                           <label>Cột EN (Vật lý)</label>
-                          <input type="text" v-model="p.physCol" class="mini-input" placeholder="VD: C" @change="saveSettings" />
+                          <input type="text" v-model="p.physCol" class="mini-input" placeholder="VD: C" @input="scheduleConfigSave" @change="() => { sanitizePathConfig(p); flushConfigSave(); }" />
                         </div>
                         <div class="config-input-group">
                           <label>Dòng bắt đầu</label>
-                          <input type="number" v-model="p.startRow" class="mini-input" placeholder="VD: 5" @change="saveSettings" />
+                          <input type="number" v-model="p.startRow" class="mini-input" placeholder="VD: 5" @input="scheduleConfigSave" @change="() => { sanitizePathConfig(p); flushConfigSave(); }" />
                         </div>
                       </div>
                     </div>

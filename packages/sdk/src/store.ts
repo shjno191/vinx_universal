@@ -4,7 +4,6 @@ import type {
     CursorPosition, 
     GitFile, 
     GitBranch, 
-    GitCompareRequest, 
     SystemControl, 
     ChillSettings, 
     ContextMenuState, 
@@ -23,9 +22,7 @@ export const sharedOutput = ref('');
 export const translateInput = ref('');
 export const translateOutput = ref('');
 export const sharedTargetLang = ref<'en' | 'jp' | 'vi'>('jp');
-export const triggerDictionaryFocus = ref(0);
 
-export const triggerOpenFile = ref(0);
 export const showSettingsTrigger = ref<{ category?: string } | null>(null);
 export const projectRootPath = ref('');
 
@@ -87,8 +84,6 @@ export const lastSelectedPath = ref<string>('');
 
 
 
-// Editor: compare file with git   
-export const gitCompareRequest = ref<GitCompareRequest | null>(null);
 export const activeTabContextMenu = ref<TabContextMenuState | null>(null);
 
 //  Chill / Smoking Settings 

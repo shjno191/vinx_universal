@@ -211,7 +211,7 @@ export function useSettings() {
             active: true,
             paths: oldPaths.map((p: string) => ({
               path: p,
-              type: (p.toLowerCase().endsWith('.xlsx') || p.toLowerCase().endsWith('.xls')) ? 'file' : 'folder'
+              type: /\.(xlsx|xlsm|xls)$/i.test(p) ? 'file' : 'folder'
             }))
           };
           settings.value.advanced_translate_groups = [defaultGroup];
@@ -219,7 +219,7 @@ export function useSettings() {
           settings.value.advanced_translate_paths = [];
         }
 
-        advancedTranslateGroups.value = settings.value.advanced_translate_groups || [];
+        advancedTranslateGroups.value = JSON.parse(JSON.stringify(settings.value.advanced_translate_groups || []));
         hiddenExplorerPaths.value = settings.value.hidden_explorer_paths || [];
         if (settings.value.translate) {
           translateSettings.value = settings.value.translate;
@@ -253,7 +253,7 @@ export function useSettings() {
       theme.value = settings.value.theme as 'light' | 'dark' | '95';
       loadingTheme.value = (settings.value.loading_theme || 'cute') as any;
       chillSettings.value = settings.value.chill;
-      advancedTranslateGroups.value = settings.value.advanced_translate_groups || [];
+      advancedTranslateGroups.value = JSON.parse(JSON.stringify(settings.value.advanced_translate_groups || []));
       settings.value.hidden_explorer_paths = [...hiddenExplorerPaths.value];
       triggerSettingsRefresh.value++;
 
@@ -274,7 +274,7 @@ export function useSettings() {
     try {
       const selected = await open({
         multiple: false,
-        filters: [{ name: 'Excel', extensions: ['xlsx', 'xls'] }]
+        filters: [{ name: 'Excel', extensions: ['xlsx', 'xlsm', 'xls'] }]
       });
       if (selected) {
         settings.value.dictionary_path = Array.isArray(selected) ? selected[0] : selected;
@@ -291,18 +291,43 @@ export function useSettings() {
       const selected = await open({
         multiple: false,
         directory: isFolder,
-        filters: isFolder ? undefined : [{ name: 'Excel', extensions: ['xlsx', 'xls'] }]
+        filters: isFolder ? undefined : [{ name: 'Excel', extensions: ['xlsx', 'xlsm', 'xls'] }]
       });
       if (selected) {
-        const path = Array.isArray(selected) ? selected[0] : selected;
-        if (!settings.value.advanced_translate_paths) {
-          settings.value.advanced_translate_paths = [];
+        const rawPath = Array.isArray(selected) ? selected[0] : selected;
+        const normalizedNew = rawPath.replace(/\\/g, '/').replace(/\/+$/, '').toLowerCase();
+
+        if (!settings.value.advanced_translate_groups) {
+          settings.value.advanced_translate_groups = [];
         }
-        if (!settings.value.advanced_translate_paths.includes(path)) {
-          settings.value.advanced_translate_paths.push(path);
+
+        let targetGroup = settings.value.advanced_translate_groups.find((g: any) => g.active);
+        if (!targetGroup) {
+          targetGroup = {
+            id: 'group-' + Date.now(),
+            name: 'Default Group',
+            active: true,
+            paths: []
+          };
+          settings.value.advanced_translate_groups.push(targetGroup);
+        }
+
+        if (!Array.isArray(targetGroup.paths)) {
+          targetGroup.paths = [];
+        }
+
+        const exists = targetGroup.paths.some((p: any) =>
+          String(p?.path || '').replace(/\\/g, '/').replace(/\/+$/, '').toLowerCase() === normalizedNew
+        );
+
+        if (!exists) {
+          targetGroup.paths.push({
+            path: rawPath,
+            type: isFolder ? 'folder' : 'file'
+          });
           await saveSettings();
         }
-        return path;
+        return rawPath;
       }
       return null;
     } catch (e) {
@@ -362,7 +387,7 @@ export function useSettings() {
         const selected = await open({
           multiple: false,
           directory: isFolder,
-          filters: isFolder ? undefined : [{ name: 'Excel', extensions: ['xlsx', 'xls'] }]
+          filters: isFolder ? undefined : [{ name: 'Excel', extensions: ['xlsx', 'xlsm', 'xls'] }]
         });
         if (selected) {
           const path = Array.isArray(selected) ? selected[0] : selected;

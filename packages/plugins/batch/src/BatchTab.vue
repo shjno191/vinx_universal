@@ -1,11 +1,12 @@
 <script setup lang="ts">
-import { ref, computed } from 'vue';
-import { 
-  parseBatchLog, 
-  type BatchAnalysisResult, 
-  type BatchLogLine 
+import { ref, computed, watch, onMounted, onUnmounted, nextTick } from 'vue';
+import {
+  parseBatchLog,
+  updateBatchLogLine,
+  type BatchAnalysisResult,
+  type BatchLogLine
 } from './utils/batch-parser';
-import { Icons } from '@vinx/sdk';
+import { Icons, useClipboard, activeTab, triggerCloseModals } from '@vinx/sdk';
 
 const props = defineProps<{
   theme?: string;
@@ -13,87 +14,177 @@ const props = defineProps<{
   active?: boolean;
 }>();
 
-// Sample Batch Log
-const SAMPLE_BATCH_LOG = `2026/10/21 12:33:36,INFO,stc.log.StcLog           ,init                ,batchLogはC:\\Users\\09204113161\\Desktop\\code\\Kaizen_Master_Maintenance\\src\\kaizen-master-maintenance\\mdw_corepkggaibuif-compmaruai-batch\\batch\\properties/stcliblog4j.propertiesで初期化に成功しました。
-2026/10/21 12:33:36,INFO,commons.dao.BatchController,executeBatch        ,バッチID=GIBBXXXXXX バッチ名=ラベル発行機への納品情報出力処理　処理を開始します。
-2026/10/21 12:33:36,INFO,commons.dao.BatchDaoInvoker,infoLog             ,GIBBXXXXXX：ラベル発行機用納品データ出力処理：ラベル発行機への納品情報出力処理を開始します。
-2026/10/21 12:33:37,INFO,commons.dao.BatchDaoInvoker,infoLog             ,GIBBXXXXXX：ラベル発行機用納品データ出力処理：納品データ件数取得を開始します。
-2026/10/21 12:33:37,INFO,commons.dao.BatchDaoInvoker,infoLog             ,GIBBXXXXXX：ラベル発行機用納品データ出力処理：9件抽出しました。
-2026/10/21 12:33:37,INFO,commons.dao.BatchDaoInvoker,infoLog             ,GIBBXXXXXX：ラベル発行機用納品データ出力処理：納品データ件数取得を終了します。
-2026/10/21 12:33:37,INFO,commons.dao.BatchDaoInvoker,infoLog             ,GIBBXXXXXX：ラベル発行機用納品データ出力処理：ラベル発行機用納品ワーク登録処理を開始します。
-2026/10/21 12:33:37,INFO,commons.dao.BatchDaoInvoker,infoLog             ,GIBBXXXXXX：ラベル発行機用納品データ出力処理：0件のGIF_WK_LABEL_HAKKOKI_NOHINを登録しました。
-2026/10/21 12:33:37,INFO,commons.dao.BatchDaoInvoker,infoLog             ,GIBBXXXXXX：ラベル発行機用納品データ出力処理：ラベル発行機用納品ワーク登録処理を終了します。
-2026/10/21 12:33:37,INFO,commons.dao.BatchDaoInvoker,infoLog             ,GIBBXXXXXX：ラベル発行機用納品データ出力処理：CSVファイル出力処理を開始します。
-2026/10/21 12:33:37,INFO,commons.dao.BatchDaoInvoker,infoLog             ,GIBBXXXXXX：ラベル発行機用納品データ出力処理：発注締分CSV出力データ取得を開始します。
-2026/10/21 12:33:37,INFO,commons.dao.BatchDaoInvoker,infoLog             ,GIBBXXXXXX：ラベル発行機用納品データ出力処理：1件を抽出しました。
-2026/10/21 12:33:37,INFO,commons.dao.BatchDaoInvoker,infoLog             ,GIBBXXXXXX：ラベル発行機用納品データ出力処理ラベル発行機用納品データCSVを出力しました。D:\\mdware\\download\\mlc_label\\MLC_LABEL_20261021123338.csv
-
-2026/10/21 12:33:37,INFO,commons.dao.BatchDaoInvoker,infoLog             ,GIBBXXXXXX：ラベル発行機用納品データ出力処理：発注締分CSV出力データ取得を終了します。
-2026/10/21 12:33:37,INFO,commons.dao.BatchDaoInvoker,infoLog             ,GIBBXXXXXX：ラベル発行機用納品データ出力処理：発注修正フラグ更新処理を開始します。
-2026/10/21 12:33:37,INFO,commons.dao.BatchDaoInvoker,infoLog             ,GIBBXXXXXX：ラベル発行機用納品データ出力処理：0件のGIF_WK_LABEL_HAKKOKI_NOHINを更新しました。
-2026/10/21 12:33:37,INFO,commons.dao.BatchDaoInvoker,infoLog             ,GIBBXXXXXX：ラベル発行機用納品データ出力処理：発注修正フラグ更新処理を終了します。
-
-2026/10/21 12:33:37,INFO,commons.dao.BatchDaoInvoker,infoLog             ,GIBBXXXXXX：ラベル発行機用納品データ出力処理：発注修正分対象仕入先取得を開始します。を開始します。
-2026/10/21 12:33:37,INFO,commons.dao.BatchDaoInvoker,infoLog             ,GIBBXXXXXX：ラベル発行機用納品データ出力処理[テスト仕入先A] ラベル発行機用納品データCSVを出力しました。D:\\mdware\\download\\mlc_label\\MLC_LABEL_テスト仕入先A_20261021123338.csv
-2026/10/21 12:33:37,INFO,commons.dao.BatchDaoInvoker,infoLog             ,GIBBXXXXXX：ラベル発行機用納品データ出力処理：発注修正分対象仕入先取得を終了します。を終了します。
-
-2026/10/21 12:33:37,INFO,commons.dao.BatchDaoInvoker,infoLog             ,GIBBXXXXXX：ラベル発行機用納品データ出力処理：緊急発注分対象仕入先取得を開始します。を開始します。
-2026/10/21 12:33:37,INFO,commons.dao.BatchDaoInvoker,infoLog             ,GIBBXXXXXX：ラベル発行機用納品データ出力処理：0件を抽出しました。
-2026/10/21 12:33:37,INFO,commons.dao.BatchDaoInvoker,infoLog             ,GIBBXXXXXX：ラベル発行機用納品データ出力処理：0件をその他しました。
-2026/10/21 12:33:37,INFO,commons.dao.BatchDaoInvoker,infoLog             ,GIBBXXXXXX：ラベル発行機用納品データ出力処理：緊急発注分対象仕入先取得を終了します。を終了します。
-2026/10/21 12:33:37,INFO,commons.dao.BatchDaoInvoker,infoLog             ,GIBBXXXXXX：ラベル発行機用納品データ出力処理：CSVファイル出力処理を終了します。
-2026/10/21 12:33:37,INFO,commons.dao.BatchDaoInvoker,infoLog             ,GIBBXXXXXX：ラベル発行機用納品データ出力処理：起動管理ワーク更新処理を開始します。
-2026/10/21 12:33:37,INFO,commons.dao.BatchDaoInvoker,infoLog             ,GIBBXXXXXX：ラベル発行機用納品データ出力処理：1件のGIF_WK_LABEL_HAKKOKI_NOHIN_KIDOKANRIを更新しました。
-2026/10/21 12:33:37,INFO,commons.dao.BatchDaoInvoker,infoLog             ,GIBBXXXXXX：ラベル発行機用納品データ出力処理：起動管理ワーク更新処理を終了します。
-2026/10/21 12:33:37,INFO,commons.dao.BatchDaoInvoker,infoLog             ,GIBBXXXXXX：ラベル発行機用納品データ出力処理：ラベル発行機への納品情報出力処理を終了します。
-2026/10/21 12:33:37,INFO,commons.dao.BatchController,executeBatch        ,バッチID=GIBBXXXXXX バッチ名=ラベル発行機への納品情報出力処理　処理を終了します。`;
+const { readFromClipboard } = useClipboard();
 
 const inputLog = ref('');
 const isEditingRaw = ref(false);
 const searchQuery = ref('');
 const filterMode = ref<'all' | 'lifecycle' | 'db'>('all');
 const toastMessage = ref('');
+const rawTextareaRef = ref<HTMLTextAreaElement | null>(null);
+const editingLineNum = ref<number | null>(null);
+const editingLineValue = ref('');
+const inlineEditInputRef = ref<HTMLInputElement | null>(null);
 
+let toastTimer: ReturnType<typeof setTimeout> | null = null;
+let handledKeyPasteAt = 0;
+
+// Keep 1-based lineNum aligned with raw inputLog lines (no leading trim)
 const analysis = computed<BatchAnalysisResult>(() => {
-  return parseBatchLog(inputLog.value.trim());
+  return parseBatchLog(inputLog.value);
 });
 
 const showToast = (msg: string) => {
   toastMessage.value = msg;
-  setTimeout(() => { toastMessage.value = ''; }, 2000);
+  if (toastTimer) clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => {
+    toastMessage.value = '';
+    toastTimer = null;
+  }, 2000);
 };
 
-const loadSample = () => {
-  inputLog.value = SAMPLE_BATCH_LOG;
-  isEditingRaw.value = false;
-  showToast('Loaded sample log');
+const setInlineInputRef = (el: unknown, lineNum: number) => {
+  if (editingLineNum.value === lineNum && el instanceof HTMLInputElement) {
+    inlineEditInputRef.value = el;
+  }
+};
+
+const isTabActive = (): boolean => {
+  if (props.isActive !== undefined) return props.isActive;
+  if (props.active !== undefined) return props.active;
+  return activeTab.value === 'Batch';
+};
+
+const isEditableElement = (el: EventTarget | null): boolean => {
+  if (!(el instanceof HTMLElement)) return false;
+  const tag = el.tagName;
+  return tag === 'INPUT' || tag === 'TEXTAREA' || el.isContentEditable;
+};
+
+const hasBlockingModalOpen = (): boolean => {
+  return Boolean(document.querySelector('.modal-backdrop, .palette-backdrop'));
 };
 
 const pasteFromClipboard = async () => {
-  try {
-    const text = await navigator.clipboard.readText();
-    if (text && text.trim()) {
-      inputLog.value = text;
-      isEditingRaw.value = false;
-      showToast('Pasted log from clipboard');
-    }
-  } catch (_) {}
+  const text = await readFromClipboard();
+  if (text && text.trim()) {
+    inputLog.value = text;
+    editingLineNum.value = null;
+    showToast('Pasted log from clipboard');
+  } else {
+    showToast('Clipboard is empty');
+  }
 };
 
-const handlePasteEvent = (e: ClipboardEvent) => {
-  if (isEditingRaw.value) return;
+const handleWindowKeyDown = (e: KeyboardEvent) => {
+  if (!isTabActive() || hasBlockingModalOpen()) return;
+  if (isEditableElement(e.target) || isEditableElement(document.activeElement)) return;
+
+  if ((e.ctrlKey || e.metaKey) && !e.altKey && !e.shiftKey && e.key.toLowerCase() === 'v') {
+    e.preventDefault();
+    handledKeyPasteAt = Date.now();
+    void pasteFromClipboard();
+  }
+};
+
+const handleWindowPaste = (e: ClipboardEvent) => {
+  if (!isTabActive() || hasBlockingModalOpen()) return;
+  if (isEditableElement(e.target) || isEditableElement(document.activeElement)) return;
+  if (Date.now() - handledKeyPasteAt < 150) return;
+
   const text = e.clipboardData?.getData('text/plain') || '';
   if (text && text.trim()) {
     e.preventDefault();
     inputLog.value = text;
-    isEditingRaw.value = false;
-    showToast('Pasted log');
+    editingLineNum.value = null;
+    showToast('Pasted log from clipboard');
+  } else {
+    void pasteFromClipboard();
   }
 };
+
+const toggleRawMode = () => {
+  editingLineNum.value = null;
+  isEditingRaw.value = !isEditingRaw.value;
+  if (isEditingRaw.value) {
+    nextTick(() => rawTextareaRef.value?.focus());
+  }
+};
+
+const openRawEditor = () => {
+  editingLineNum.value = null;
+  isEditingRaw.value = true;
+  nextTick(() => rawTextareaRef.value?.focus());
+};
+
+const startInlineEdit = (line: BatchLogLine) => {
+  editingLineNum.value = line.lineNum;
+  editingLineValue.value = line.raw;
+  nextTick(() => {
+    if (inlineEditInputRef.value) {
+      inlineEditInputRef.value.focus();
+      inlineEditInputRef.value.select();
+    }
+  });
+};
+
+const cancelInlineEdit = () => {
+  editingLineNum.value = null;
+  editingLineValue.value = '';
+  inlineEditInputRef.value = null;
+};
+
+const commitInlineEdit = () => {
+  if (editingLineNum.value === null) return;
+  const lineNum = editingLineNum.value;
+  const newVal = editingLineValue.value;
+  editingLineNum.value = null;
+  inlineEditInputRef.value = null;
+  inputLog.value = updateBatchLogLine(inputLog.value, lineNum, newVal);
+};
+
+const handleInlinePaste = (e: ClipboardEvent, lineNum: number) => {
+  const pasted = e.clipboardData?.getData('text/plain') || '';
+  if (!/\r|\n/.test(pasted)) return;
+
+  e.preventDefault();
+  const target = e.target as HTMLInputElement | null;
+  const current = editingLineValue.value;
+  const start = target?.selectionStart ?? 0;
+  const end = target?.selectionEnd ?? current.length;
+  const merged = current.slice(0, start) + pasted + current.slice(end);
+
+  cancelInlineEdit();
+  inputLog.value = updateBatchLogLine(inputLog.value, lineNum, merged);
+  showToast('Pasted lines');
+};
+
+// Cancel inline edit before App.vue's capture-phase Escape listener blurs the input
+watch(
+  triggerCloseModals,
+  () => {
+    if (editingLineNum.value !== null) {
+      cancelInlineEdit();
+    }
+  },
+  { flush: 'sync' }
+);
+
+onMounted(() => {
+  window.addEventListener('keydown', handleWindowKeyDown);
+  window.addEventListener('paste', handleWindowPaste);
+});
+
+onUnmounted(() => {
+  window.removeEventListener('keydown', handleWindowKeyDown);
+  window.removeEventListener('paste', handleWindowPaste);
+  if (toastTimer) clearTimeout(toastTimer);
+});
 
 const clearLog = () => {
   inputLog.value = '';
   isEditingRaw.value = false;
+  cancelInlineEdit();
   searchQuery.value = '';
   showToast('Cleared');
 };
@@ -364,7 +455,6 @@ const formatMessageTokens = (msg: string) => {
     class="batch-tab-root" 
     :class="[`theme-${props.theme || 'dark'}`, { 'is-win95': props.theme === '95' }]"
     tabindex="0"
-    @paste="handlePasteEvent"
   >
     <!-- Clean Toolbar -->
     <header class="batch-toolbar glass">
@@ -416,14 +506,10 @@ const formatMessageTokens = (msg: string) => {
           <span class="btn-icon" v-html="Icons.Copy"></span>
           <span>Paste</span>
         </button>
-        <button class="tool-btn" @click="loadSample" title="Load Sample Log">
-          <span>Sample</span>
-        </button>
         <button 
-          v-if="inputLog.trim()"
           class="tool-btn" 
           :class="{ active: isEditingRaw }"
-          @click="isEditingRaw = !isEditingRaw" 
+          @click="toggleRawMode" 
           :title="isEditingRaw ? 'Switch to Formatted View' : 'View / Edit Raw Text'"
         >
           <span>{{ isEditingRaw ? 'Formatted' : 'Raw' }}</span>
@@ -458,12 +544,14 @@ const formatMessageTokens = (msg: string) => {
               'is-start': line.isStart,
               'is-end': line.isEnd,
               'is-error': line.level === 'ERROR' || line.level === 'FATAL',
-              'is-warn': line.level === 'WARN'
+              'is-warn': line.level === 'WARN',
+              'is-editing': editingLineNum === line.lineNum
             }"
             :style="{
-              background: (line.isStart || line.isEnd) ? getClusterBg(line.clusterColorIdx) : undefined
+              background: (line.isStart || line.isEnd) && editingLineNum !== line.lineNum ? getClusterBg(line.clusterColorIdx) : undefined
             }"
-            :title="line.raw"
+            :title="editingLineNum === line.lineNum ? 'Enter to save, Esc to cancel' : line.raw"
+            @dblclick="startInlineEdit(line)"
           >
             <!-- 1. Aligned Line Number -->
             <span class="col-line-num">{{ line.lineNum }}</span>
@@ -491,9 +579,24 @@ const formatMessageTokens = (msg: string) => {
               </span>
             </div>
 
-            <!-- 4. Clean Message Content -->
+            <!-- 4. Clean Message Content or Inline Editor -->
             <div class="col-content">
-              <template v-if="line.isStart || line.isEnd">
+              <input
+                v-if="editingLineNum === line.lineNum"
+                :ref="(el) => setInlineInputRef(el, line.lineNum)"
+                v-model="editingLineValue"
+                type="text"
+                class="inline-edit-input"
+                spellcheck="false"
+                @keydown.enter.prevent="commitInlineEdit"
+                @keydown.esc.stop.prevent="cancelInlineEdit"
+                @blur="commitInlineEdit"
+                @paste="handleInlinePaste($event, line.lineNum)"
+                @dblclick.stop
+                @click.stop
+              />
+
+              <template v-else-if="line.isStart || line.isEnd">
                 <span 
                   class="lifecycle-tag"
                   :class="line.isStart ? 'tag-start' : 'tag-end'"
@@ -517,6 +620,15 @@ const formatMessageTokens = (msg: string) => {
                 >{{ token.text }}</span>
               </template>
             </div>
+
+            <button
+              v-if="editingLineNum !== line.lineNum"
+              type="button"
+              class="row-edit-btn"
+              title="Edit line (or double-click row)"
+              @click.stop="startInlineEdit(line)"
+              v-html="Icons.Edit"
+            ></button>
           </div>
         </div>
       </div>
@@ -524,8 +636,9 @@ const formatMessageTokens = (msg: string) => {
       <!-- Raw Editor Mode -->
       <div v-else-if="isEditingRaw" class="raw-edit-view">
         <textarea 
+          ref="rawTextareaRef"
           v-model="inputLog" 
-          placeholder="Paste batch log content here (Ctrl+V)..." 
+          placeholder="Paste or type batch log content here (Ctrl+V)..." 
           class="raw-textarea" 
           spellcheck="false"
         ></textarea>
@@ -536,7 +649,10 @@ const formatMessageTokens = (msg: string) => {
         <div class="empty-card">
           <div class="empty-icon" v-html="Icons.Batch"></div>
           <div class="empty-title">Paste Batch Log (Ctrl + V)</div>
-          <div class="empty-subtitle">Click here to paste from clipboard, or click <b>Sample</b> to preview</div>
+          <div class="empty-subtitle">Click here or press Ctrl + V to paste from clipboard</div>
+          <button type="button" class="empty-raw-btn" @click.stop="openRawEditor">
+            Type / Edit Raw
+          </button>
         </div>
       </div>
     </main>
@@ -938,7 +1054,82 @@ const formatMessageTokens = (msg: string) => {
   opacity: 0.7;
 }
 
+.empty-raw-btn {
+  margin-top: 8px;
+  padding: 5px 12px;
+  font-size: 12px;
+  font-weight: 600;
+  border-radius: 7px;
+  cursor: pointer;
+  background: rgba(128, 128, 128, 0.12);
+  border: 1px solid rgba(128, 128, 128, 0.25);
+  color: var(--text-color);
+  transition: all 0.15s;
+}
+
+.empty-raw-btn:hover {
+  border-color: var(--accent-color, #6366f1);
+  color: var(--accent-color, #818cf8);
+  background: rgba(99, 102, 241, 0.1);
+}
+
+.inline-edit-input {
+  width: 100%;
+  background: rgba(99, 102, 241, 0.08);
+  border: 1px solid var(--accent-color, #6366f1);
+  border-radius: 4px;
+  color: var(--text-color);
+  font-family: 'Consolas', 'Courier New', monospace;
+  font-size: 12.5px;
+  line-height: 20px;
+  padding: 1px 6px;
+  outline: none;
+  box-sizing: border-box;
+}
+
+.row-edit-btn {
+  opacity: 0;
+  flex-shrink: 0;
+  align-self: center;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 22px;
+  height: 20px;
+  padding: 0;
+  border: none;
+  border-radius: 4px;
+  background: transparent;
+  color: var(--text-color);
+  cursor: pointer;
+  transition: opacity 0.15s, background 0.15s;
+}
+
+.row-edit-btn :deep(svg) {
+  width: 12px;
+  height: 12px;
+}
+
+.log-row:hover .row-edit-btn {
+  opacity: 0.55;
+}
+
+.row-edit-btn:hover {
+  opacity: 1 !important;
+  background: rgba(99, 102, 241, 0.18);
+  color: var(--accent-color, #818cf8);
+}
+
+.log-row.is-editing {
+  background: rgba(99, 102, 241, 0.06) !important;
+}
+
 /* Light Theme Adjustments */
+.theme-light .inline-edit-input {
+  background: #ffffff;
+  color: #1e293b;
+}
+
 .theme-light .token-table {
   color: #dc2626;
   background: rgba(220, 38, 38, 0.08);
@@ -987,10 +1178,18 @@ const formatMessageTokens = (msg: string) => {
   border: 2px inset #808080 !important;
 }
 
-.is-win95 .search-input {
+.is-win95 .search-input,
+.is-win95 .inline-edit-input {
   background: #ffffff !important;
   color: #000000 !important;
   border: 2px inset #808080 !important;
+  border-radius: 0 !important;
+}
+
+.is-win95 .empty-raw-btn {
+  background: #c0c0c0 !important;
+  color: #000000 !important;
+  border: 2px outset #ffffff !important;
   border-radius: 0 !important;
 }
 

@@ -1,30 +1,31 @@
 <script setup lang="ts">
 import { ref, computed, onMounted, onUnmounted, watch, nextTick } from 'vue';
-import { useTranslateManager } from './useTranslateManager';
-import { 
-  useSettings, 
-  useClipboard, 
-  Icons, 
+import {
+  useTranslateManager,
+  makeSheetKey,
+  parseSheetKey,
+  normalizeFilePath
+} from './useTranslateManager';
+import {
+  useSettings,
+  useClipboard,
+  Icons,
+  advancedTranslateGroups,
   advancedTranslatePaths,
   cleanAndFormatSql,
-  listSystemControls
-} from '@vinx/sdk';
-import { invoke } from '@tauri-apps/api/core';
-
-// Sub-components
-import DictionaryTable from './translate/DictionaryTable.vue';
-import TranslationPane from './translate/TranslationPane.vue';
-
-// Store imports for shared state
-import { 
-  translateInput, 
-  translateOutput, 
-  sharedTargetLang, 
+  listSystemControls,
+  translateInput,
+  translateOutput,
+  sharedTargetLang,
   activeTab,
   systemControlSettings,
   globalDictionaryPath,
   translateSettings
 } from '@vinx/sdk';
+import { invoke } from '@tauri-apps/api/core';
+
+import DictionaryTable from './translate/DictionaryTable.vue';
+import TranslationPane from './translate/TranslationPane.vue';
 
 const props = defineProps<{ theme?: string }>();
 
@@ -46,9 +47,14 @@ const {
   fileSheetCounts,
   sheetRowCounts,
   sheetMetadata,
+  fileLoadErrors,
+  loadingFiles,
+  advancedDictData,
   fileSearchQuery,
   sheetSearchQuery,
   contentSearchMatches,
+  lastDeepSearchQuery,
+  isDeepSearching,
   debouncedInput,
   sourceWordsList,
   targetWordsList,
@@ -56,13 +62,19 @@ const {
   loadDictionary,
   loadFilesFromMultipleFolders,
   toggleExcelFile,
+  clearSelectedFiles,
+  retryLoadFile,
   loadSingleSheet,
   updateCachedWords,
   performQuickTranslate,
   rebuildBaseDictionaryCache,
+  rebuildTechDictionaryCache,
   saveDictionaryFile,
   searchAllSheetsForText
 } = useTranslateManager();
+
+const isRefreshingTech = ref(false);
+const dictionaryFilteredCount = ref(0);
 
 // Computed styles for dynamic highlight colors
 const highlightStyles = computed(() => {
@@ -78,38 +90,81 @@ const highlightStyles = computed(() => {
     '--hl-composed-bg': `${translateSettings.value.composedHighlightColor}33`,
     '--hl-base-bg-hover': `${translateSettings.value.baseHighlightColor}66`,
     '--hl-tech-bg-hover': `${translateSettings.value.techHighlightColor}66`,
-    '--hl-composed-bg-hover': `${translateSettings.value.composedHighlightColor}66`,
+    '--hl-composed-bg-hover': `${translateSettings.value.composedHighlightColor}66`
   };
 });
 
-const aggregatedSheets = computed(() => {
-  const result: { file: string, name: string }[] = [];
-  
-  // If no files are selected, show ALL sheets from ALL files
-  const sourceFiles = selectedFiles.value.size === 0 
-    ? excelFilesInFolder.value 
-    : Array.from(selectedFiles.value);
+const getSheetsForFile = (filePath: string): string[] => {
+  const direct = fileSheetsData.value.get(filePath);
+  if (direct) return direct;
+  const targetNorm = normalizeFilePath(filePath).toLowerCase();
+  for (const [k, v] of fileSheetsData.value.entries()) {
+    if (normalizeFilePath(k).toLowerCase() === targetNorm) {
+      return v;
+    }
+  }
+  return [];
+};
 
-  sourceFiles.forEach(filePath => {
-    const sheets = fileSheetsData.value.get(filePath) || [];
-    sheets.forEach(name => {
+const allAvailableSheets = computed(() => {
+  const result: { file: string; name: string }[] = [];
+  for (const filePath of excelFilesInFolder.value) {
+    const sheets = getSheetsForFile(filePath);
+    for (const name of sheets) {
       result.push({ file: filePath, name });
-    });
-  });
+    }
+  }
   return result;
 });
 
-// Sync files from multiple folders defined in store
-watch(advancedTranslatePaths, (newPaths, oldPaths) => {
-  // Prevent unnecessary reloads if the paths haven't actually changed in content
-  if (oldPaths && newPaths.length === oldPaths.length && newPaths.every((v: string, i: number) => v === oldPaths[i])) return;
-
-  if (newPaths && newPaths.length > 0) {
-    loadFilesFromMultipleFolders(newPaths);
-  } else {
-    excelFilesInFolder.value = [];
+const aggregatedSheets = computed(() => {
+  if (selectedFiles.value.size === 0) {
+    return allAvailableSheets.value;
   }
-}, { deep: true, immediate: true });
+
+  const result: { file: string; name: string }[] = [];
+  for (const filePath of selectedFiles.value) {
+    const sheets = getSheetsForFile(filePath);
+    for (const name of sheets) {
+      result.push({ file: filePath, name });
+    }
+  }
+  return result;
+});
+
+const advancedTranslateConfigSignature = computed(() =>
+  JSON.stringify(
+    advancedTranslateGroups.value
+      .filter(g => g.active)
+      .map(g => ({
+        id: g.id,
+        paths: (g.paths || []).map(p => ({
+          path: p.path || '',
+          type: p.type,
+          jpCol: (p.jpCol || '').trim().toUpperCase(),
+          physCol: (p.physCol || '').trim().toUpperCase(),
+          startRow: Number(p.startRow) || 0,
+          jpNameCell: (p.jpNameCell || '').trim().toUpperCase(),
+          enNameCell: (p.enNameCell || '').trim().toUpperCase()
+        }))
+      }))
+  )
+);
+
+// Sync files and re-apply column config whenever active groups or their cell/column settings change
+watch(
+  advancedTranslateConfigSignature,
+  (newSig, oldSig) => {
+    if (oldSig !== undefined && newSig === oldSig) return;
+    const paths = advancedTranslatePaths.value;
+    if (paths && paths.length > 0) {
+      loadFilesFromMultipleFolders(paths);
+    } else {
+      loadFilesFromMultipleFolders([]);
+    }
+  },
+  { immediate: true }
+);
 
 const { copyToClipboard } = useClipboard();
 
@@ -142,11 +197,20 @@ const syncScroll = (side: 'input' | 'result') => {
 
   if (!source) return;
 
-  if (sourceHL) { sourceHL.scrollTop = source.scrollTop; sourceHL.scrollLeft = source.scrollLeft; }
+  if (sourceHL) {
+    sourceHL.scrollTop = source.scrollTop;
+    sourceHL.scrollLeft = source.scrollLeft;
+  }
   if (sourceLN) sourceLN.scrollTop = source.scrollTop;
 
-  if (target) { target.scrollTop = source.scrollTop; target.scrollLeft = source.scrollLeft; }
-  if (targetHL) { targetHL.scrollTop = source.scrollTop; targetHL.scrollLeft = source.scrollLeft; }
+  if (target) {
+    target.scrollTop = source.scrollTop;
+    target.scrollLeft = source.scrollLeft;
+  }
+  if (targetHL) {
+    targetHL.scrollTop = source.scrollTop;
+    targetHL.scrollLeft = source.scrollLeft;
+  }
   if (targetLN) targetLN.scrollTop = source.scrollTop;
 };
 
@@ -157,7 +221,9 @@ const handleCopyFeedback = async (text: string, event: MouseEvent) => {
   if (success) {
     copyPos.value = { x: event.clientX, y: event.clientY };
     showCopyToast.value = true;
-    setTimeout(() => { showCopyToast.value = false; }, 1200);
+    setTimeout(() => {
+      showCopyToast.value = false;
+    }, 1200);
   }
 };
 
@@ -173,7 +239,9 @@ const handleHighlighterMouseOver = (event: MouseEvent) => {
   }
 };
 
-const handleHighlighterMouseOut = () => { hoveredWord.value = null; };
+const handleHighlighterMouseOut = () => {
+  hoveredWord.value = null;
+};
 
 const handleEditorMouseMove = (e: MouseEvent, target: HTMLTextAreaElement | null) => {
   if (!target) return;
@@ -181,7 +249,10 @@ const handleEditorMouseMove = (e: MouseEvent, target: HTMLTextAreaElement | null
   const y = e.clientY - rect.top;
   const scrollY = target.scrollTop;
   const contentY = y + scrollY - 15;
-  if (contentY < 0) { hoveredLineIndex.value = null; return; }
+  if (contentY < 0) {
+    hoveredLineIndex.value = null;
+    return;
+  }
   const remValue = parseFloat(getComputedStyle(document.documentElement).fontSize) || 16;
   const lineHeightPx = 0.85 * remValue * 1.6;
   const idx = Math.floor(contentY / lineHeightPx) + 1;
@@ -189,9 +260,12 @@ const handleEditorMouseMove = (e: MouseEvent, target: HTMLTextAreaElement | null
   hoveredLineIndex.value = idx <= maxL ? idx : null;
 };
 
-
 // --- Dictionary CRUD ---
-const openAddModal = () => { modalMode.value = 'add'; editBuffer.value = { jp: '', en: '', vi: '' }; showDictModal.value = true; };
+const openAddModal = () => {
+  modalMode.value = 'add';
+  editBuffer.value = { jp: '', en: '', vi: '' };
+  showDictModal.value = true;
+};
 
 const handleContextAdd = (text: string) => {
   const cleanedText = text.replace(/[,;]/g, '').trim();
@@ -205,23 +279,28 @@ const handleContextAdd = (text: string) => {
   showDictModal.value = true;
 };
 
-const openEditModal = (item: any) => { modalMode.value = 'edit'; editingIdx.value = dictionaryData.value.indexOf(item); editBuffer.value = { ...item }; showDictModal.value = true; };
+const openEditModal = (item: any) => {
+  modalMode.value = 'edit';
+  editingIdx.value = dictionaryData.value.indexOf(item);
+  editBuffer.value = { ...item };
+  showDictModal.value = true;
+};
+
 const saveModalData = async () => {
   const newArr = [...dictionaryData.value];
   if (modalMode.value === 'add') newArr.unshift({ ...editBuffer.value });
   else if (editingIdx.value !== null) newArr[editingIdx.value] = { ...editBuffer.value };
-  
-  dictionaryData.value = newArr; 
+
+  dictionaryData.value = newArr;
   showDictModal.value = false;
-  
-  // Persist to physical file
+
   if (globalDictionaryPath.value) {
     try {
       await saveDictionaryFile(globalDictionaryPath.value, newArr);
       showToast(modalMode.value === 'add' ? 'Entry Added & Saved!' : 'Entry Updated & Saved!');
       rebuildBaseDictionaryCache();
       updateCachedWords();
-    } catch (e) {
+    } catch {
       showToast('Data updated locally, but failed to save to file.');
     }
   }
@@ -230,14 +309,14 @@ const saveModalData = async () => {
 const deleteEntry = async (item: any) => {
   const newArr = dictionaryData.value.filter(i => i !== item);
   dictionaryData.value = newArr;
-  
+
   if (globalDictionaryPath.value) {
     try {
       await saveDictionaryFile(globalDictionaryPath.value, newArr);
       showToast('Entry Deleted & Saved!');
       rebuildBaseDictionaryCache();
       updateCachedWords();
-    } catch (e) {
+    } catch {
       showToast('Deleted locally, but failed to sync file.');
     }
   }
@@ -246,9 +325,10 @@ const deleteEntry = async (item: any) => {
 const toastMessage = ref('');
 const showToast = (message: string) => {
   toastMessage.value = message;
-  setTimeout(() => { toastMessage.value = ''; }, 3000);
+  setTimeout(() => {
+    toastMessage.value = '';
+  }, 3000);
 };
-
 
 const formatInputText = () => {
   if (!translateInput.value) return;
@@ -260,7 +340,6 @@ const formatInputText = () => {
 const openExcelFile = async () => {
   if (!globalDictionaryPath.value) return;
   try {
-    // Use open_path to open with the actual app (Excel), not just reveal in folder
     await invoke('open_path', { path: globalDictionaryPath.value });
   } catch (error) {
     console.error('[TranslateTab] Failed to open excel file:', error);
@@ -272,25 +351,14 @@ const loadSystemControls = async () => {
   try {
     const controls = await listSystemControls();
     systemControlSettings.value = controls;
-    console.log('[TranslateTab] System controls loaded:', controls.length);
   } catch (error) {
     console.error('[TranslateTab] Failed to load system controls:', error);
   }
 };
 
 onMounted(async () => {
-  console.log('[TranslateTab] Mounted, initializing...');
   await nextTick();
   await loadSystemControls();
-  
-  // If we already have paths but no files listed, trigger a scan
-  if (advancedTranslatePaths.value.length > 0 && excelFilesInFolder.value.length === 0) {
-    console.log('[TranslateTab] Initial scan for files...');
-    await loadFilesFromMultipleFolders(advancedTranslatePaths.value);
-  }
-  // Smart init: Only load tech cache if it already exists (don't rebuild on startup)
-  loadTechDictionaryCache();
-
   window.addEventListener('keydown', handleGlobalKeyDown);
 });
 
@@ -298,11 +366,10 @@ const handleRefresh = async () => {
   const res = await loadDictionary(globalDictionaryPath.value, true);
   if (res) {
     if (res.removed > 0) {
-      // Actively clean the file when the user presses Refresh
       try {
         await saveDictionaryFile(globalDictionaryPath.value, dictionaryData.value);
         showToast(`Refreshed! Cleaned & Saved ${res.removed} duplicate rows.`);
-      } catch (e) {
+      } catch {
         showToast(`Refreshed & Cleaned ${res.removed} rows, but failed to save file.`);
       }
     } else {
@@ -311,24 +378,13 @@ const handleRefresh = async () => {
   }
 };
 
-const handleRefreshBase = async () => {
-  const res = await loadDictionary(globalDictionaryPath.value, true);
-  if (res) {
-    try {
-      await saveDictionaryFile(globalDictionaryPath.value, dictionaryData.value);
-      showToast(`Refreshed Base! Cleaned ${res.removed} duplicates & stripped formatting.`);
-    } catch (e) {
-      showToast(`Refreshed, but failed to clean Base Dictionary file.`);
-    }
-  }
-};
-
 const handleRefreshTechnical = async () => {
+  if (isRefreshingTech.value) return;
   isRefreshingTech.value = true;
   try {
     await rebuildTechDictionaryCache();
     showToast('Technical Dictionary cache rebuilt!');
-  } catch (e) {
+  } catch {
     showToast('Failed to rebuild Technical Dictionary cache.');
   } finally {
     isRefreshingTech.value = false;
@@ -343,7 +399,9 @@ const handleGlobalKeyDown = (e: KeyboardEvent) => {
   if (activeTab.value !== 'Translate') return;
   if (e.ctrlKey && e.key.toLowerCase() === 'f' && !e.shiftKey) {
     if (subTab.value === 'dictionary') {
-      e.preventDefault(); dictionarySearchInput.value?.focus(); dictionarySearchInput.value?.select();
+      e.preventDefault();
+      dictionarySearchInput.value?.focus();
+      dictionarySearchInput.value?.select();
     }
   }
 };
@@ -351,33 +409,29 @@ const handleGlobalKeyDown = (e: KeyboardEvent) => {
 const renderHighlighted = (text: string, mode: 'source' | 'target') => {
   if (!text) return '';
   const patternArr = mode === 'source' ? sourceWordsList.value : targetWordsList.value;
-  if (patternArr.length === 0) return text.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+  if (patternArr.length === 0) {
+    return text.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+  }
 
-  // Escape the text for HTML rendering
-  let escaped = text.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
-  
-  // Build pattern for original text
   const pattern = patternArr.map(k => k.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).join('|');
   const regex = new RegExp(`(${pattern})`, 'g');
-  
-  // We want to replace in the original text, then escape the result? 
-  // No, we need to match against the original text to get correct source info,
-  // but the result must be valid HTML.
-  
-  // Simple approach: Replace in original text with placeholders, then escape, then replace placeholders with HTML.
+
   let i = 0;
   const placeholders: string[] = [];
   const processed = text.replace(regex, (match) => {
     const placeholder = `__HL_PLACEHOLDER_${i}__`;
     const sourceInfo = wordSourceMap.value.get(match);
-    
-    // Fallback: Try trimmed match if not found
     const info = sourceInfo || wordSourceMap.value.get(match.trim());
-    
-    const sourceClass = info?.type === 'tech' ? 'hl-source-tech' : (info?.type === 'composed' ? 'hl-source-composed' : 'hl-source-base');
+
+    const sourceClass =
+      info?.type === 'tech'
+        ? 'hl-source-tech'
+        : info?.type === 'composed'
+          ? 'hl-source-composed'
+          : 'hl-source-base';
     const sourceTitle = info ? `${info.type.toUpperCase()}: ${info.source || 'Unknown'}` : '';
     const attrMatch = match.replace(/"/g, '&quot;');
-    
+
     placeholders[i] = `<mark class="hl-${mode} ${sourceClass}" data-word="${attrMatch}" title="${sourceTitle}">${match.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')}</mark>`;
     i++;
     return placeholder;
@@ -387,7 +441,7 @@ const renderHighlighted = (text: string, mode: 'source' | 'target') => {
   for (let j = 0; j < i; j++) {
     finalHtml = finalHtml.replace(`__HL_PLACEHOLDER_${j}__`, placeholders[j]);
   }
-  
+
   return finalHtml;
 };
 
@@ -395,13 +449,13 @@ const highlightedInput = ref('');
 const highlightedOutput = ref('');
 let highlightTimer: any = null;
 
-watch([debouncedInput, translateOutput, activeTab], () => {
+watch([debouncedInput, translateOutput, activeTab, wordSourceMap], () => {
   if (highlightTimer) clearTimeout(highlightTimer);
   if (activeTab.value !== 'Translate') return;
   highlightTimer = setTimeout(() => {
     highlightedInput.value = renderHighlighted(debouncedInput.value, 'source');
     highlightedOutput.value = renderHighlighted(translateOutput.value, 'target');
-  }, 400);
+  }, 250);
 });
 
 const pickQuickTranslateFolder = async () => {
@@ -412,26 +466,85 @@ const pickQuickTranslateFolder = async () => {
   }
 };
 
+const handleClearSheets = () => {
+  selectedSheets.value = new Set();
+  activeSheets.value = new Set();
+  updateCachedWords();
+};
+
+const handleToggleActiveSheet = (fullKey: string) => {
+  const nextActive = new Set(activeSheets.value);
+  if (nextActive.has(fullKey)) nextActive.delete(fullKey);
+  else nextActive.add(fullKey);
+  activeSheets.value = nextActive;
+  updateCachedWords();
+};
+
+const handleRemoveSheet = (fullKey: string) => {
+  const nextSel = new Set(selectedSheets.value);
+  const nextAct = new Set(activeSheets.value);
+  nextSel.delete(fullKey);
+  nextAct.delete(fullKey);
+  selectedSheets.value = nextSel;
+  activeSheets.value = nextAct;
+  updateCachedWords();
+};
+
+const handleToggleSheet = async (fullKey: string) => {
+  const nextSel = new Set(selectedSheets.value);
+  const nextAct = new Set(activeSheets.value);
+  if (nextSel.has(fullKey)) {
+    nextSel.delete(fullKey);
+    nextAct.delete(fullKey);
+    selectedSheets.value = nextSel;
+    activeSheets.value = nextAct;
+    updateCachedWords();
+  } else {
+    const { file, sheet } = parseSheetKey(fullKey);
+    const key = makeSheetKey(file, sheet);
+    nextSel.add(key);
+    nextAct.add(key);
+    selectedSheets.value = nextSel;
+    activeSheets.value = nextAct;
+    await loadSingleSheet(file, sheet);
+    updateCachedWords();
+  }
+};
+
 const hoverStyleTag = ref<HTMLStyleElement | null>(null);
 watch(hoveredWord, (newWord) => {
-  if (!hoverStyleTag.value) { hoverStyleTag.value = document.createElement('style'); document.head.appendChild(hoverStyleTag.value); }
+  if (!hoverStyleTag.value) {
+    hoverStyleTag.value = document.createElement('style');
+    document.head.appendChild(hoverStyleTag.value);
+  }
   if (newWord && activeTab.value === 'Translate') {
     const escaped = CSS.escape(newWord);
     hoverStyleTag.value.innerHTML = `mark[data-word="${escaped}"] { background: var(--accent-color) !important; color: white !important; border-radius: 4px; box-shadow: 0 0 10px var(--accent-color); }`;
-  } else { hoverStyleTag.value.innerHTML = ''; }
+  } else {
+    hoverStyleTag.value.innerHTML = '';
+  }
 });
 
-watch(globalDictionaryPath, (newPath) => {
-  if (newPath) {
-    console.log('[TranslateTab] globalDictionaryPath changed, loading:', newPath);
-    loadDictionary(newPath, true);
-  }
-}, { immediate: true });
+watch(
+  globalDictionaryPath,
+  (newPath) => {
+    if (newPath) {
+      loadDictionary(newPath, true);
+    }
+  },
+  { immediate: true }
+);
 
 // Sync triggers
 watch(isOnlySelectedSheets, () => updateCachedWords());
-watch(sharedTargetLang, () => { rebuildBaseDictionaryCache(); updateCachedWords(); });
-watch(dictionaryData, () => { rebuildBaseDictionaryCache(); updateCachedWords(); });
+watch(sharedTargetLang, () => {
+  rebuildBaseDictionaryCache();
+  updateCachedWords();
+});
+watch(dictionaryData, () => {
+  rebuildBaseDictionaryCache();
+  updateCachedWords();
+});
 </script>
 
 <template>
@@ -441,11 +554,28 @@ watch(dictionaryData, () => { rebuildBaseDictionaryCache(); updateCachedWords();
         <button @click="subTab = 'dictionary'" :class="{ active: subTab === 'dictionary' }" class="tab-pill-btn">DICTIONARY</button>
         <button @click="subTab = 'quick-translate'" :class="{ active: subTab === 'quick-translate' }" class="tab-pill-btn">QUICK TRANSLATE</button>
       </div>
-      
+
       <div v-if="subTab === 'dictionary'" class="search-container">
         <div class="search-box">
           <span class="search-icon" v-html="Icons.Search"></span>
-          <input v-model="localSearchQuery" ref="dictionarySearchInput" placeholder="Search dictionary..." class="header-search-input" />
+          <input
+            v-model="localSearchQuery"
+            ref="dictionarySearchInput"
+            @keydown.escape="localSearchQuery = ''"
+            placeholder="Search dictionary (JP, EN, VI, | OR, space AND, -exclude)..."
+            class="header-search-input"
+          />
+          <button
+            v-if="localSearchQuery"
+            @click="localSearchQuery = ''"
+            class="clear-search-btn"
+            title="Clear search (Esc)"
+          >
+            ✕
+          </button>
+          <span v-if="dictionaryData.length > 0" class="search-count-badge">
+            {{ dictionaryFilteredCount }} / {{ dictionaryData.length }}
+          </span>
         </div>
         <label class="strict-mode">
           <input type="checkbox" v-model="isStrict" />
@@ -460,7 +590,7 @@ watch(dictionaryData, () => { rebuildBaseDictionaryCache(); updateCachedWords();
         </button>
         <button v-if="subTab === 'dictionary'" class="action-btn-circle" @click="openAddModal" title="Add Entry" v-html="Icons.Plus"></button>
         <button v-if="subTab === 'dictionary'" class="action-btn-circle" @click="handleRefresh" title="Refresh" v-html="Icons.RefreshCw"></button>
-      </div>
+      </div>
     </header>
 
     <Teleport to="body">
@@ -473,13 +603,14 @@ watch(dictionaryData, () => { rebuildBaseDictionaryCache(); updateCachedWords();
     </Teleport>
 
     <div class="tab-body">
-      <DictionaryTable 
+      <DictionaryTable
         v-show="subTab === 'dictionary'"
         :data="dictionaryData"
         :isLoading="isLoading"
         :searchQuery="localSearchQuery"
         :isStrict="isStrict"
         :dictionaryPath="globalDictionaryPath"
+        @update:filteredCount="dictionaryFilteredCount = $event"
         @edit="openEditModal"
         @delete="deleteEntry"
         @copy="handleCopyFeedback"
@@ -507,11 +638,17 @@ watch(dictionaryData, () => { rebuildBaseDictionaryCache(); updateCachedWords();
         :excelFiles="excelFilesInFolder"
         :selectedFiles="selectedFiles"
         :aggregatedSheets="aggregatedSheets"
+        :allSheets="allAvailableSheets"
         :selectedSheets="selectedSheets"
         :activeSheets="activeSheets"
         :fileSheetCounts="fileSheetCounts"
         :sheetRowCounts="sheetRowCounts"
         :sheetMetadata="sheetMetadata"
+        :fileLoadErrors="fileLoadErrors"
+        :loadingFiles="loadingFiles"
+        :advancedDictData="advancedDictData"
+        :isDeepSearching="isDeepSearching"
+        :lastDeepSearchQuery="lastDeepSearchQuery"
         v-model:fileSearch="fileSearchQuery"
         v-model:sheetSearch="sheetSearchQuery"
         :contentSearchMatches="contentSearchMatches"
@@ -519,34 +656,14 @@ watch(dictionaryData, () => { rebuildBaseDictionaryCache(); updateCachedWords();
         @selectFolder="pickQuickTranslateFolder"
         @refreshFiles="() => loadFilesFromMultipleFolders(advancedTranslatePaths, true)"
         @refreshTechnical="handleRefreshTechnical"
-        @clearSheets="() => { selectedSheets.clear(); activeSheets.clear(); updateCachedWords(); }"
+        @clearSheets="handleClearSheets"
+        @clearSelectedFiles="clearSelectedFiles"
+        @retryFile="retryLoadFile"
         @toggleFile="toggleExcelFile"
         @deepSearch="searchAllSheetsForText"
-        @toggleActiveSheet="(fullKey) => {
-          if (activeSheets.has(fullKey)) activeSheets.delete(fullKey);
-          else activeSheets.add(fullKey);
-          updateCachedWords();
-        }"
-        @removeSheet="(fullKey) => {
-          selectedSheets.delete(fullKey);
-          activeSheets.delete(fullKey);
-          updateCachedWords();
-        }"
-        @toggleSheet="(fullKey) => { 
-          if (selectedSheets.has(fullKey)) { 
-            selectedSheets.delete(fullKey); 
-            activeSheets.delete(fullKey);
-            updateCachedWords(); 
-          } else { 
-            (async () => { 
-              const [file, sheet] = fullKey.split('::');
-              selectedSheets.add(fullKey); 
-              activeSheets.add(fullKey);
-              await loadSingleSheet(file, sheet); 
-              updateCachedWords(); 
-            })(); 
-          } 
-        }"
+        @toggleActiveSheet="handleToggleActiveSheet"
+        @removeSheet="handleRemoveSheet"
+        @toggleSheet="handleToggleSheet"
         @contextAdd="handleContextAdd"
       />
     </div>
@@ -620,11 +737,14 @@ watch(dictionaryData, () => { rebuildBaseDictionaryCache(); updateCachedWords();
 .tab-pill-btn.active { background: #fff; color: var(--accent-color); box-shadow: 0 4px 12px rgba(0,0,0,0.1); opacity: 1; }
 .win95 .tab-pill-btn.active { background: #c0c0c0; color: #000; border: 2px inset #fff; box-shadow: none; }
 
-.search-container { flex: 1; display: flex; align-items: center; gap: 12px; max-width: 500px; position: relative; }
-.search-box { flex: 1; display: flex; align-items: center; background: rgba(0,0,0,0.04); border-radius: 50px; padding: 0 12px; height: 32px; border: 1px solid var(--glass-border); transition: border-color 0.2s; }
+.search-container { flex: 1; display: flex; align-items: center; gap: 12px; max-width: 580px; position: relative; }
+.search-box { flex: 1; display: flex; align-items: center; gap: 6px; background: rgba(0,0,0,0.04); border-radius: 50px; padding: 0 12px; height: 32px; border: 1px solid var(--glass-border); transition: border-color 0.2s; }
 .search-box:focus-within { border-color: var(--accent-color); }
-.search-icon { display: flex; align-items: center; margin-right: 8px; opacity: 0.4; }
-.header-search-input { flex: 1; background: transparent; border: none; color: var(--accent-color); font-weight: 800; font-size: 0.75rem; outline: none; }
+.search-icon { display: flex; align-items: center; opacity: 0.4; }
+.header-search-input { flex: 1; background: transparent; border: none; color: var(--accent-color); font-weight: 800; font-size: 0.75rem; outline: none; min-width: 0; }
+.clear-search-btn { background: transparent; border: none; color: var(--text-color); opacity: 0.45; cursor: pointer; font-size: 0.7rem; padding: 2px 4px; border-radius: 4px; line-height: 1; }
+.clear-search-btn:hover { opacity: 1; color: #ef4444; }
+.search-count-badge { font-size: 0.62rem; font-weight: 800; opacity: 0.55; color: var(--text-color); white-space: nowrap; }
 .strict-mode { display: flex; align-items: center; gap: 6px; font-size: 0.6rem; font-weight: 900; opacity: 0.4; color: var(--text-color); cursor: pointer; transition: opacity 0.2s; }
 .strict-mode:hover { opacity: 0.8; }
 
@@ -632,24 +752,24 @@ watch(dictionaryData, () => { rebuildBaseDictionaryCache(); updateCachedWords();
 .action-btn-circle { width: 32px; height: 32px; border-radius: 8px; border: 1px solid var(--glass-border); background: var(--glass-bg); color: var(--text-color); display: flex; align-items: center; justify-content: center; cursor: pointer; transition: all 0.2s cubic-bezier(0.4, 0, 0.2, 1); }
 .action-btn-circle:hover { border-color: var(--accent-color); color: var(--accent-color); transform: translateY(-1px); background: rgba(99, 102, 241, 0.05); }
 
-.action-btn-rect { 
-  display: flex; 
-  align-items: center; 
-  gap: 8px; 
-  padding: 0 14px; 
-  height: 32px; 
-  border-radius: 8px; 
-  border: 1px solid var(--accent-color); 
-  background: var(--accent-color); 
-  color: #fff; 
-  font-size: 0.65rem; 
-  font-weight: 850; 
-  cursor: pointer; 
+.action-btn-rect {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 0 14px;
+  height: 32px;
+  border-radius: 8px;
+  border: 1px solid var(--accent-color);
+  background: var(--accent-color);
+  color: #fff;
+  font-size: 0.65rem;
+  font-weight: 850;
+  cursor: pointer;
   transition: all 0.2s cubic-bezier(0.4, 0, 0.2, 1);
   box-shadow: 0 4px 12px rgba(99, 102, 241, 0.15);
 }
-.action-btn-rect:hover { 
-  transform: translateY(-1px); 
+.action-btn-rect:hover {
+  transform: translateY(-1px);
   box-shadow: 0 6px 16px rgba(99, 102, 241, 0.3);
   filter: brightness(1.1);
 }
@@ -719,6 +839,7 @@ watch(dictionaryData, () => { rebuildBaseDictionaryCache(); updateCachedWords();
   bottom: 40px;
 }
 .is-win95 .toast-text { color: #000; }
+
 /* Source-specific highlights */
 :deep(.hl-target.hl-source-base),
 :deep(.hl-source-base) {
@@ -747,7 +868,6 @@ watch(dictionaryData, () => { rebuildBaseDictionaryCache(); updateCachedWords();
 :deep(mark.hl-source-tech:hover) {
   background-color: var(--hl-tech-bg-hover, rgba(234, 179, 8, 0.4));
 }
-
 
 .is-win95 .hl-source-base { background: #000080; color: #fff; border: none; }
 .is-win95 .hl-source-tech { background: #808000; color: #fff; border: none; }

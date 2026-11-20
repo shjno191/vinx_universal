@@ -14,6 +14,12 @@ pub struct FileNode {
     pub extension: String,
 }
 
+#[derive(Serialize, Deserialize, Debug, Clone)]
+pub struct FileMetadata {
+    pub size: u64,
+    pub modified_ms: u64,
+}
+
 #[tauri::command]
 fn get_app_config_dir(app: tauri::AppHandle) -> Result<String, String> {
     let path = app.path().config_dir()
@@ -117,10 +123,19 @@ fn open_path(path: String) -> Result<(), String> {
 }
 
 #[tauri::command]
-fn check_path_exists(path: String) -> bool {
-    Path::new(&path).exists()
+fn get_file_metadata(path: String) -> Result<FileMetadata, String> {
+    let metadata = fs::metadata(&path).map_err(|e| e.to_string())?;
+    let modified_ms = metadata
+        .modified()
+        .ok()
+        .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+        .map(|d| d.as_millis() as u64)
+        .unwrap_or(0);
+    Ok(FileMetadata {
+        size: metadata.len(),
+        modified_ms,
+    })
 }
-
 
 #[tauri::command]
 fn read_dir_tree(path: String, depth: u32) -> Result<FileNode, String> {
@@ -129,6 +144,125 @@ fn read_dir_tree(path: String, depth: u32) -> Result<FileNode, String> {
         return Err("Path does not exist".to_string());
     }
     build_node(root_path, 0, depth)
+}
+
+fn collect_excel_files(dir: &Path, out: &mut Vec<String>) {
+    if let Ok(entries) = fs::read_dir(dir) {
+        for entry in entries.flatten() {
+            let entry_path = entry.path();
+            let entry_name = entry_path
+                .file_name()
+                .map(|n| n.to_string_lossy().to_string())
+                .unwrap_or_default();
+
+            if entry_path.is_dir() {
+                if entry_name.starts_with('.')
+                    || entry_name == "node_modules"
+                    || entry_name == "target"
+                    || entry_name == "dist"
+                {
+                    continue;
+                }
+                collect_excel_files(&entry_path, out);
+            } else if entry_path.is_file() {
+                // Skip Office temporary lock files (e.g., ~$workbook.xlsx)
+                if entry_name.starts_with("~$") {
+                    continue;
+                }
+                if let Some(ext) = entry_path.extension() {
+                    let ext_lower = ext.to_string_lossy().to_lowercase();
+                    if ext_lower == "xlsx" || ext_lower == "xlsm" || ext_lower == "xls" {
+                        out.push(entry_path.to_string_lossy().replace('\\', "/"));
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[tauri::command]
+fn list_excel_files(path: String) -> Result<Vec<String>, String> {
+    let root_path = Path::new(&path);
+    if !root_path.exists() || !root_path.is_dir() {
+        return Err("Path does not exist or is not a directory".to_string());
+    }
+    let mut files = vec![];
+    collect_excel_files(root_path, &mut files);
+    files.sort_by(|a, b| a.to_lowercase().cmp(&b.to_lowercase()));
+    Ok(files)
+}
+
+fn remove_json_files_recursive(dir: &Path) -> u32 {
+    let mut removed = 0;
+    if let Ok(entries) = fs::read_dir(dir) {
+        for entry in entries.flatten() {
+            let entry_path = entry.path();
+            if entry_path.is_dir() {
+                removed += remove_json_files_recursive(&entry_path);
+            } else if entry_path.is_file() {
+                let is_json = entry_path
+                    .extension()
+                    .map(|e| e.to_string_lossy().eq_ignore_ascii_case("json"))
+                    .unwrap_or(false);
+                if is_json && fs::remove_file(&entry_path).is_ok() {
+                    removed += 1;
+                }
+            }
+        }
+    }
+    removed
+}
+
+#[tauri::command]
+fn clear_translate_cache(app: tauri::AppHandle) -> Result<u32, String> {
+    let config_dir = app
+        .path()
+        .config_dir()
+        .map_err(|e: tauri::Error| e.to_string())?
+        .join("vinx_universal");
+    if !config_dir.exists() {
+        return Ok(0);
+    }
+
+    let mut count = 0;
+    let translate_cache_dir = config_dir.join("translate_cache");
+    if translate_cache_dir.exists() {
+        count += remove_json_files_recursive(&translate_cache_dir);
+    }
+
+    let legacy_cache_dir = config_dir.join("cache");
+    if legacy_cache_dir.exists() {
+        count += remove_json_files_recursive(&legacy_cache_dir);
+    }
+
+    // Remove legacy top-level JSON cache files while preserving settings.json and history.json
+    if let Ok(entries) = fs::read_dir(&config_dir) {
+        for entry in entries.flatten() {
+            let entry_path = entry.path();
+            if !entry_path.is_file() {
+                continue;
+            }
+            let is_json = entry_path
+                .extension()
+                .map(|e| e.to_string_lossy().eq_ignore_ascii_case("json"))
+                .unwrap_or(false);
+            if !is_json {
+                continue;
+            }
+            let file_name = entry_path
+                .file_name()
+                .map(|n| n.to_string_lossy().to_lowercase())
+                .unwrap_or_default();
+            if file_name == "settings.json" || file_name == "history.json" {
+                continue;
+            }
+            if fs::remove_file(&entry_path).is_ok() {
+                count += 1;
+            }
+        }
+    }
+
+    Ok(count)
 }
 
 #[tauri::command]
@@ -243,44 +377,27 @@ fn git_execute(args: Vec<String>, cwd: String) -> Result<String, String> {
 }
 
 #[tauri::command]
-fn test_tcp_connection(host: String, port: u16) -> Result<String, String> {
-    use std::net::{TcpStream, ToSocketAddrs};
-    use std::time::Duration;
-    let addr = format!("{}:{}", host, port);
-    match addr.to_socket_addrs() {
-        Err(e) => return Err(format!("DNS error: {}", e)),
-        Ok(mut addrs) => match addrs.next() {
-            None => return Err("Could not resolve host".to_string()),
-            Some(socket_addr) => {
-                match TcpStream::connect_timeout(&socket_addr, Duration::from_secs(5)) {
-                    Ok(_) => Ok(format!("Connected to {}:{} successfully!", host, port)),
-                    Err(e) => Err(format!("Connection failed: {}", e)),
-                }
-            }
-        }
-    }
-}
-
-
-
-
-#[tauri::command]
 fn save_file_content(path: String, content: String) -> Result<(), String> {
     fs::write(path, content).map_err(|e| e.to_string())
 }
 
-
+fn escape_ps_single_quoted(val: &str) -> String {
+    val.replace('\'', "''")
+}
 
 #[tauri::command]
 fn open_excel_at_sheet(path: String, sheet_name: String) -> Result<(), String> {
     use std::process::Command;
-    
-    // Normalize path for Windows
-    let normalized_path = path.replace("/", "\\");
-    
+
+    // Normalize path for Windows and escape single quotes for PowerShell single-quoted strings
+    let normalized_path = escape_ps_single_quoted(&path.replace('/', "\\"));
+    let escaped_sheet = escape_ps_single_quoted(&sheet_name);
+
     // Create a temporary PowerShell script to use COM automation
     let ps_script = format!(r#"
         $ErrorActionPreference = "Stop"
+        $targetPath = '{}'
+        $targetSheet = '{}'
         try {{
             $excel = [System.Runtime.InteropServices.Marshal]::GetActiveObject("Excel.Application")
             $excelWasRunning = $true
@@ -288,26 +405,26 @@ fn open_excel_at_sheet(path: String, sheet_name: String) -> Result<(), String> {
             $excel = New-Object -ComObject Excel.Application
             $excelWasRunning = $false
         }}
-        
+
         $excel.Visible = $true
         $workbook = $null
-        
+
         # Check if the file is already open
         foreach ($wb in $excel.Workbooks) {{
-            if ($wb.FullName -eq "{}") {{
+            if ($wb.FullName -eq $targetPath) {{
                 $workbook = $wb
                 break
             }}
         }}
-        
+
         # If not open, open it
         if ($null -eq $workbook) {{
-            $workbook = $excel.Workbooks.Open("{}")
+            $workbook = $excel.Workbooks.Open($targetPath)
         }}
-        
+
         # Activate the specific sheet
         try {{
-            $sheet = $workbook.Sheets.Item("{}")
+            $sheet = $workbook.Sheets.Item($targetSheet)
             $sheet.Activate()
             # Bring Excel to front (using shell application)
             $wshell = New-Object -ComObject Wscript.Shell
@@ -315,7 +432,7 @@ fn open_excel_at_sheet(path: String, sheet_name: String) -> Result<(), String> {
         }} catch {{
             Write-Error "Sheet not found"
         }}
-    "#, normalized_path, normalized_path, sheet_name);
+    "#, normalized_path, escaped_sheet);
     
     let mut command = Command::new("powershell");
     command.arg("-NoProfile")
@@ -375,9 +492,10 @@ pub fn run() {
             open_path,
             read_dir_tree,
             git_execute,
-            test_tcp_connection,
             list_files_in_dir,
-            check_path_exists,
+            list_excel_files,
+            get_file_metadata,
+            clear_translate_cache,
             system_control::get_system_control,
             system_control::list_system_controls,
             system_control::set_system_control

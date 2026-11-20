@@ -49,20 +49,6 @@ export interface CursorPosition {
     column: number;
 }
 
-export interface AiSettings {
-    provider: AiProvider;
-    geminiKey: string;
-    geminiModel: string;
-    openaiKey: string;
-    openaiModel: string;
-    claudeKey: string;
-    claudeModel: string;
-    ollamaUrl: string;
-    ollamaModel: string;
-}
-
-export type AiProvider = 'gemini' | 'openai' | 'claude' | 'ollama';
-
 export interface GitFile {
     path: string;
     name: string;
@@ -77,13 +63,6 @@ export interface GitBranch {
     upstream?: string;
     ahead?: number;
     behind?: number;
-}
-
-export interface GitCompareRequest {
-    filePath: string;
-    fileName: string;
-    mode: 'branch' | 'local' | 'commit';
-    target?: string;
 }
 
 export interface SystemControl {

@@ -9,27 +9,68 @@ import {
   useGlobalLoading,
   advancedTranslateGroups
 } from '@vinx/sdk';
-import { buildTranslationRegex, translateText } from './translation-engine';
-import { parseTechnicalSheet, extractSheetMetadata, SheetConfig } from './sheet-parser';
-import { useCacheManager } from './utils/cache-manager';
+import {
+  buildTranslationLookup,
+  translateText,
+  type WordSourceInfo,
+  type SheetLookupEntry
+} from './translation-engine';
+import {
+  parseTechnicalSheet,
+  extractSheetMetadata,
+  normalizeSheetMetadata,
+  extractRawSheetTerms,
+  resolveConfigForFile,
+  serializeConfig,
+  SheetConfig,
+  SheetMetadata
+} from './sheet-parser';
 
-export interface WordSourceInfo {
-  type: 'base' | 'tech' | 'composed';
-  source?: string; // e.g., filename or sheet name
+export { resolveConfigForFile, serializeConfig };
+export type { WordSourceInfo };
+import { useCacheManager } from './utils/cache-manager';
+import { parseSearchQuery, scoreTermAgainstText } from './utils/search-utils';
+
+export function normalizeFilePath(p: string): string {
+  return String(p || '').replace(/\\/g, '/').replace(/\/+$/, '');
+}
+
+export function makeSheetKey(file: string, sheet: string): string {
+  return `${file}::${sheet}`;
+}
+
+export function parseSheetKey(fullKey: string): { file: string; sheet: string } {
+  const idx = fullKey.lastIndexOf('::');
+  if (idx === -1) return { file: fullKey, sheet: '' };
+  return {
+    file: fullKey.slice(0, idx),
+    sheet: fullKey.slice(idx + 2)
+  };
+}
+
+function toUint8Array(bytes: any): Uint8Array {
+  if (bytes instanceof Uint8Array) return bytes;
+  if (Array.isArray(bytes)) return new Uint8Array(bytes);
+  if (bytes && bytes.buffer) return new Uint8Array(bytes.buffer);
+  return new Uint8Array(bytes || []);
+}
+
+function isExcelFileName(path: string): boolean {
+  const baseName = path.split(/[/\\]/).pop() || '';
+  if (baseName.startsWith('~$')) return false;
+  return /\.(xlsx|xlsm|xls)$/i.test(baseName);
 }
 
 // --- Global Shared State (Singleton) ---
 const subTab = ref<'dictionary' | 'quick-translate'>('quick-translate');
 const dictionaryData = shallowRef<any[]>([]);
 const isLoading = ref(false);
-const dictionaryPath = ref('');
 const localSearchQuery = ref('');
 
 const isOnlySelectedSheets = ref(false);
 const isStrict = ref(false);
 
 const advancedDictData = shallowRef<Map<string, Map<string, string>>>(new Map());
-const advancedConfigs = ref<Record<string, any>>({});
 
 const selectedFolder = ref<string>('');
 const excelFilesInFolder = shallowRef<string[]>([]);
@@ -40,15 +81,22 @@ const activeSheets = ref<Set<string>>(new Set());
 
 const fileSheetCounts = shallowRef<Record<string, number>>({});
 const sheetRowCounts = shallowRef<Record<string, number>>({});
-const sheetMetadata = shallowRef<Record<string, { logical: string, physical: string, rowCount: number }>>({});
+const sheetMetadata = shallowRef<Record<string, SheetMetadata>>({});
+const fileLoadErrors = shallowRef<Record<string, string>>({});
+const loadingFiles = ref<Set<string>>(new Set());
 
 const fileSearchQuery = ref('');
 const sheetSearchQuery = ref('');
+const contentSearchMatches = shallowRef<Map<string, string[]>>(new Map());
+const lastDeepSearchQuery = ref('');
+const isDeepSearching = ref(false);
 
 const wordSourceMap = shallowRef<Map<string, WordSourceInfo>>(new Map());
 
 let loadingCount = 0;
-let loadingTimer: any = null;
+let activeScanToken = 0;
+const loadedFileConfigKeys = new Map<string, string>();
+const loadedSheetConfigKeys = new Map<string, string>();
 
 const { globalLoading: loadingState } = useGlobalLoading();
 
@@ -65,8 +113,6 @@ export function useTranslateManager() {
   const stopLoading = () => {
     loadingCount = Math.max(0, loadingCount - 1);
     if (loadingCount === 0) {
-      if (loadingTimer) clearTimeout(loadingTimer);
-      loadingTimer = null;
       hideLoading();
     }
   };
@@ -77,9 +123,8 @@ export function useTranslateManager() {
   const translationRegex = shallowRef<RegExp | null>(null);
   const sourceWordsList = shallowRef<string[]>([]);
   const targetWordsList = shallowRef<string[]>([]);
-  const wordSourceMapLocal = wordSourceMap; // Just a reference for convenience
 
-  // Base Dictionary Memoization - Using shallowRef for heavy sets/maps
+  // Base Dictionary Memoization
   const baseSourceWords = shallowRef<Set<string>>(new Set());
   const baseTargetWords = shallowRef<Set<string>>(new Set());
   const baseLookupPart = shallowRef<Map<string, string>>(new Map());
@@ -87,79 +132,70 @@ export function useTranslateManager() {
   // --- Internal Helpers ---
 
   const getConfigForFile = (filePath: string): SheetConfig | undefined => {
-    if (!filePath) return undefined;
-    const normalizedPath = filePath.replace(/\\/g, '/');
-    for (const group of advancedTranslateGroups.value) {
-      if (!group.active) continue;
-      for (const p of group.paths) {
-        const configPath = (p.path || '').replace(/\\/g, '/');
-        if (p.type === 'file' && configPath === normalizedPath) {
-          return { jpCol: p.jpCol, physCol: p.physCol, startRow: p.startRow, jpNameCell: p.jpNameCell, enNameCell: p.enNameCell };
-        }
-        if (p.type === 'folder' && normalizedPath.startsWith(configPath)) {
-          return { jpCol: p.jpCol, physCol: p.physCol, startRow: p.startRow, jpNameCell: p.jpNameCell, enNameCell: p.enNameCell };
-        }
-      }
-    }
-    return undefined;
-  };
-
-  const detectLanguageAndSetTarget = (text: string) => {
-    // Disabled auto-language detection as it overrides manual selection and causes confusion
-    return;
+    return resolveConfigForFile(filePath, advancedTranslateGroups.value);
   };
 
   const autoSelectSheetFromInput = async (text: string) => {
-    if (!text || text.trim().length < 3 || selectedSheets.value.size > 0) return;
-    
-    // Extract unique keywords from input (lines and words)
+    if (!text || text.trim().length < 3 || selectedSheets.value.size > 0 || isOnlySelectedSheets.value) {
+      return false;
+    }
+
     const rawTokens = text.split(/[\n\s,]+/).map(t => t.trim()).filter(t => t.length >= 3);
-    const keywords = [...new Set(rawTokens)].slice(0, 30); // Use top 30 unique tokens
-    if (keywords.length === 0) return;
-    
+    const keywords = [...new Set(rawTokens)].slice(0, 30);
+    if (keywords.length === 0) return false;
+
     let bestSheetKey = '';
     let maxScore = 0;
-    
+
     for (const file of excelFilesInFolder.value) {
-      const cached = await loadCache(file);
-      const mappings = cached?.sheetMappings;
+      const configKey = serializeConfig(getConfigForFile(file));
+      const cached = await loadCache(file, configKey);
+      const mappings = cached?.sheetMappings as Record<string, Record<string, string>> | undefined;
       if (!mappings) continue;
-      
-      for (const sheetName in mappings) {
+
+      for (const sheetName of Object.keys(mappings)) {
         const mapping = mappings[sheetName];
+        if (!mapping) continue;
         let currentScore = 0;
-        
-        // Count how many keywords are present in this sheet's mapping
+
         for (const query of keywords) {
           const searchTerm = query.toLowerCase();
           for (const [logical, physical] of Object.entries(mapping)) {
-            if (logical.toLowerCase() === searchTerm || 
-                (physical && String(physical).toLowerCase() === searchTerm)) {
+            if (
+              logical.toLowerCase() === searchTerm ||
+              (physical && String(physical).toLowerCase() === searchTerm)
+            ) {
               currentScore++;
-              break; // This keyword matches this sheet, move to next keyword
+              break;
             }
           }
         }
-        
+
         if (currentScore > maxScore) {
           maxScore = currentScore;
-          bestSheetKey = `${file}::${sheetName}`;
+          bestSheetKey = makeSheetKey(file, sheetName);
         }
       }
     }
-    
+
     if (bestSheetKey && maxScore > 0) {
-      const [file, sheetName] = bestSheetKey.split('::');
+      const { file, sheet: sheetName } = parseSheetKey(bestSheetKey);
       console.log(`[TranslateManager] Auto-selecting best sheet (Score: ${maxScore}): ${bestSheetKey}`);
-      
-      selectedSheets.value.add(bestSheetKey);
-      activeSheets.value.add(bestSheetKey);
+
+      const nextSelected = new Set(selectedSheets.value);
+      nextSelected.add(bestSheetKey);
+      selectedSheets.value = nextSelected;
+
+      const nextActive = new Set(activeSheets.value);
+      nextActive.add(bestSheetKey);
+      activeSheets.value = nextActive;
+
       await loadSingleSheet(file, sheetName);
       rebuildBaseDictionaryCache();
       updateCachedWords();
       return true;
     }
-    
+
     return false;
   };
 
@@ -168,12 +204,8 @@ export function useTranslateManager() {
     if (translateDebounceTimer) clearTimeout(translateDebounceTimer);
     translateDebounceTimer = setTimeout(async () => {
       const oldLang = sharedTargetLang.value;
-      // detectLanguageAndSetTarget(translateInput.value); // Disabled
-      
-      // Try to auto-select sheet if none selected
       const autoSelected = await autoSelectSheetFromInput(translateInput.value);
 
-      // If language changed OR auto-selected, we need to rebuild cache
       if (sharedTargetLang.value !== oldLang || autoSelected) {
         rebuildBaseDictionaryCache();
         updateCachedWords();
@@ -181,11 +213,17 @@ export function useTranslateManager() {
 
       debouncedInput.value = translateInput.value;
       performQuickTranslate();
-    }, 450); // Slightly longer debounce for auto-select logic
+    }, 450);
   };
 
-  // Watch for input changes to trigger translation
   watch(translateInput, triggerDebouncedTranslate, { immediate: true });
+
+  // Clear stale deep-search badges when the sheet search query changes away from the last deep search
+  watch(sheetSearchQuery, (newVal) => {
+    if (contentSearchMatches.value.size > 0 && newVal.trim() !== lastDeepSearchQuery.value) {
+      contentSearchMatches.value = new Map();
+    }
+  });
 
   // --- Core Methods ---
 
@@ -199,30 +237,30 @@ export function useTranslateManager() {
       if (!cleanPath) return null;
 
       isLoading.value = true;
-      console.log(`[TranslateManager] Loading dictionary: ${cleanPath} (force: ${forceRefresh})`);
-
       startLoading('Parsing dictionary entries...');
       await nextTick();
       await new Promise(resolve => setTimeout(resolve, 50));
 
       let jsonData: any[][] = [];
 
-      // Try cache first
       const cachedData = forceRefresh ? null : await loadCache(cleanPath);
       if (cachedData && Array.isArray(cachedData.rows)) {
-        console.log(`[TranslateManager] Loaded dictionary from cache: ${cleanPath}`);
         jsonData = cachedData.rows;
       } else {
         const b64 = await readBinary(cleanPath);
         if (!b64 || b64.length === 0) {
           throw new Error('Dictionary file is empty or could not be read');
         }
-        const workbook = XLSX.read(b64, { type: 'array' });
+        const workbook = XLSX.read(toUint8Array(b64), {
+          type: 'array',
+          cellStyles: false,
+          cellHTML: false,
+          cellNF: false
+        });
         const firstSheetName = workbook.SheetNames[0];
         const worksheet = workbook.Sheets[firstSheetName];
         jsonData = XLSX.utils.sheet_to_json(worksheet, { header: 1 }) as any[][];
 
-        // Save to cache
         await saveCache(cleanPath, { rows: jsonData });
       }
 
@@ -231,27 +269,26 @@ export function useTranslateManager() {
         let enIdx = 1;
         let viIdx = 2;
 
-        // Auto-detect columns based on content to handle swapped columns
         const headerRow = (jsonData[0] || []).map(h => String(h).toLowerCase().trim());
         const findCol = (keywords: string[]) => headerRow.findIndex(h => keywords.some(k => h.includes(k)));
-        
+
         const hJp = findCol(['jp', 'japan', 'nhật']);
         const hEn = findCol(['en', 'english', 'anh']);
         const hVi = findCol(['vi', 'viet', 'việt']);
-        
+
         if (hJp >= 0 && hEn >= 0 && hVi >= 0 && new Set([hJp, hEn, hVi]).size === 3) {
           jpIdx = hJp; enIdx = hEn; viIdx = hVi;
         } else {
-          const colProfiles: Record<number, { jp: number, en: number, vi: number }> = {};
+          const colProfiles: Record<number, { jp: number; en: number; vi: number }> = {};
           const sampleLimit = Math.min(jsonData.length, 100);
-          
+
           for (let i = 0; i < sampleLimit; i++) {
             const row = jsonData[i] || [];
             row.forEach((cell, colIdx) => {
               const s = String(cell || '').trim();
               if (!s) return;
               if (!colProfiles[colIdx]) colProfiles[colIdx] = { jp: 0, en: 0, vi: 0 };
-              
+
               if (/[\u3040-\u309F\u30A0-\u30FF\u4E00-\u9FAF]/.test(s) && s.length < 50) {
                 colProfiles[colIdx].jp++;
               } else if (/[àáảãạâầấẩẫậăằắẳẵặèéẻẽẹêềếểễệìíỉĩịòóỏõọôồốổỗộơờớởỡợùúủũụưừứửữựỳýỷỹỵđ]/i.test(s)) {
@@ -261,34 +298,31 @@ export function useTranslateManager() {
               }
             });
           }
-          
+
           let bestJpIdx = 0, bestJpScore = -1;
           let bestEnIdx = 1, bestEnScore = -1;
           let bestViIdx = 2, bestViScore = -1;
-          
+
           for (const [colIdxStr, prof] of Object.entries(colProfiles)) {
             const colIdx = parseInt(colIdxStr);
             if (prof.jp > bestJpScore) { bestJpScore = prof.jp; bestJpIdx = colIdx; }
             if (prof.en > bestEnScore) { bestEnScore = prof.en; bestEnIdx = colIdx; }
             if (prof.vi > bestViScore) { bestViScore = prof.vi; bestViIdx = colIdx; }
           }
-          
+
           if (bestJpScore > 0) jpIdx = bestJpIdx;
           if (bestEnScore > 0 && bestEnIdx !== jpIdx) enIdx = bestEnIdx;
           if (bestViScore > 0 && bestViIdx !== jpIdx && bestViIdx !== enIdx) viIdx = bestViIdx;
-          
-          // Fallback for missing cols
+
           const usedCols = new Set([jpIdx, enIdx, viIdx]);
           const availableCols = Object.keys(colProfiles).map(Number).filter(c => !usedCols.has(c));
-          
+
           if (usedCols.size < 3) {
-            if (bestJpScore <= 0 && availableCols.length > 0) { jpIdx = availableCols.shift()!; }
-            if (bestEnScore <= 0 && availableCols.length > 0) { enIdx = availableCols.shift()!; }
-            if (bestViScore <= 0 && availableCols.length > 0) { viIdx = availableCols.shift()!; }
+            if (bestJpScore <= 0 && availableCols.length > 0) jpIdx = availableCols.shift()!;
+            if (bestEnScore <= 0 && availableCols.length > 0) enIdx = availableCols.shift()!;
+            if (bestViScore <= 0 && availableCols.length > 0) viIdx = availableCols.shift()!;
           }
         }
-
-        console.log(`[TranslateManager] Base Dictionary detected columns: JP=${jpIdx}, EN=${enIdx}, VI=${viIdx}`);
 
         const rawRows = jsonData.slice(1)
           .map(row => ({
@@ -298,7 +332,6 @@ export function useTranslateManager() {
           }))
           .filter(row => row.jp !== '' || row.en !== '' || row.vi !== '');
 
-        // Deduplicate based on JP and EN columns (2 first columns)
         const totalRows = rawRows.length;
         const finalRows: any[] = [];
         const uniqueMap = new Map();
@@ -316,17 +349,14 @@ export function useTranslateManager() {
         }
         const removedCount = rawRows.length - finalRows.length;
 
-        console.log(`[TranslateManager] Loaded ${rawRows.length} total, filtered ${removedCount} duplicates. Final: ${finalRows.length} entries.`);
-
         dictionaryData.value = finalRows;
         rebuildBaseDictionaryCache();
         updateCachedWords();
 
         return { total: rawRows.length, removed: removedCount, final: finalRows.length };
-      } else {
-        console.warn('[TranslateManager] Dictionary file is empty');
-        return { total: 0, removed: 0, final: 0 };
       }
+
+      return { total: 0, removed: 0, final: 0 };
     } catch (error) {
       console.error(`[TranslateManager] Failed to load dictionary:`, error);
       dictionaryData.value = [];
@@ -340,8 +370,6 @@ export function useTranslateManager() {
   const saveDictionaryFile = async (path: string, entries: any[]) => {
     try {
       if (!path) return;
-      console.log(`[TranslateManager] Saving dictionary to: ${path}`);
-
       const data = [
         ['Japanese (JP)', 'English (EN)', 'Vietnamese (VI)'],
         ...entries.map(e => [e.jp, e.en, e.vi])
@@ -358,9 +386,7 @@ export function useTranslateManager() {
         path,
         data: Array.from(uint8)
       });
-      console.log('[TranslateManager] Dictionary saved successfully');
-      
-      // Also update the JSON cache to keep it in sync
+
       await saveCache(path, { rows: data });
     } catch (error) {
       console.error('[TranslateManager] Failed to save dictionary:', error);
@@ -368,103 +394,249 @@ export function useTranslateManager() {
     }
   };
 
+  const discoverExcelFiles = async (folders: string[]): Promise<string[]> => {
+    const fileMap = new Map<string, string>();
+    for (const rawPath of folders) {
+      const p = normalizeFilePath(rawPath);
+      if (!p) continue;
+      try {
+        const node = await invoke('read_dir_tree', { path: p, depth: 0 }) as any;
+        if (node.is_dir) {
+          const files = await invoke<string[]>('list_excel_files', { path: p });
+          for (const f of files) {
+            const norm = normalizeFilePath(f);
+            if (!isExcelFileName(norm)) continue;
+            const lower = norm.toLowerCase();
+            if (!fileMap.has(lower)) fileMap.set(lower, norm);
+          }
+        } else if (isExcelFileName(p)) {
+          const lower = p.toLowerCase();
+          if (!fileMap.has(lower)) fileMap.set(lower, p);
+        }
+      } catch (err) {
+        console.warn(`[TranslateManager] Skip path ${p}:`, err);
+      }
+    }
+    return Array.from(fileMap.values());
+  };
+
   const loadFilesFromMultipleFolders = async (folders: string[], forceRefresh = false) => {
+    const token = ++activeScanToken;
+
     if (!folders || folders.length === 0) {
       excelFilesInFolder.value = [];
       fileSheetCounts.value = {};
       fileSheetsData.value = new Map();
+      sheetMetadata.value = {};
+      sheetRowCounts.value = {};
+      fileLoadErrors.value = {};
+      selectedFiles.value = new Set();
+      selectedSheets.value = new Set();
+      activeSheets.value = new Set();
+      advancedDictData.value = new Map();
+      contentSearchMatches.value = new Map();
+      loadedFileConfigKeys.clear();
+      loadedSheetConfigKeys.clear();
+      updateCachedWords();
       return;
     }
 
-    console.log(`[TranslateManager] Syncing files from ${folders.length} folders (force: ${forceRefresh}):`, folders);
     startLoading('Scanning Excel folders...');
-
     await nextTick();
-    await new Promise(resolve => setTimeout(resolve, 50));
+    await new Promise(resolve => setTimeout(resolve, 30));
 
     try {
-      const allFiles: string[] = [];
-      for (const p of folders) {
-        try {
-          // Check if path is a directory or a file
-          const node = await invoke('read_dir_tree', { path: p, depth: 0 }) as any;
-          if (node.is_dir) {
-            const files = await invoke('list_files_in_dir', { path: p, extension: 'xlsx' }) as string[];
-            const normalized = files.map(f => String(f).replace(/\\/g, '/'));
-            allFiles.push(...normalized);
-          } else {
-            // It's a file, check if it's an Excel file
-            if (p.toLowerCase().endsWith('.xlsx') || p.toLowerCase().endsWith('.xls')) {
-              allFiles.push(p.replace(/\\/g, '/'));
-            }
-          }
-        } catch (err) {
-          console.warn(`[TranslateManager] Skip path ${p}:`, err);
+      const uniqueFiles = await discoverExcelFiles(folders);
+      if (token !== activeScanToken) return;
+
+      excelFilesInFolder.value = uniqueFiles;
+
+      // Prune stale selections so missing/disabled files never trap aggregatedSheets
+      const lowerToCanonical = new Map(uniqueFiles.map(f => [f.toLowerCase(), f]));
+
+      const prunedSelectedFiles = new Set<string>();
+      for (const f of selectedFiles.value) {
+        const canonical = lowerToCanonical.get(normalizeFilePath(f).toLowerCase());
+        if (canonical) prunedSelectedFiles.add(canonical);
+      }
+      selectedFiles.value = prunedSelectedFiles;
+
+      const prunedSelectedSheets = new Set<string>();
+      for (const fullKey of selectedSheets.value) {
+        const { file, sheet } = parseSheetKey(fullKey);
+        const canonical = lowerToCanonical.get(normalizeFilePath(file).toLowerCase());
+        if (canonical) prunedSelectedSheets.add(makeSheetKey(canonical, sheet));
+      }
+      selectedSheets.value = prunedSelectedSheets;
+
+      const prunedActiveSheets = new Set<string>();
+      for (const fullKey of activeSheets.value) {
+        const { file, sheet } = parseSheetKey(fullKey);
+        const canonical = lowerToCanonical.get(normalizeFilePath(file).toLowerCase());
+        if (canonical) prunedActiveSheets.add(makeSheetKey(canonical, sheet));
+      }
+      activeSheets.value = prunedActiveSheets;
+
+      const targetConfigByFile = new Map<string, { config: SheetConfig | undefined; configKey: string }>();
+      for (const f of uniqueFiles) {
+        const config = getConfigForFile(f);
+        targetConfigByFile.set(f, { config, configKey: serializeConfig(config) });
+      }
+
+      const newSheetCounts: Record<string, number> = {};
+      const newFileSheets = new Map<string, string[]>();
+      const newMetadata: Record<string, SheetMetadata> = {};
+      const newRowCounts: Record<string, number> = {};
+      const newErrors: Record<string, string> = {};
+      const newDictData = new Map<string, Map<string, string>>();
+
+      // Preserve already loaded in-memory sheet mappings only when file is valid and configKey unchanged
+      for (const [k, v] of advancedDictData.value.entries()) {
+        const { file, sheet } = parseSheetKey(k);
+        const canonical = lowerToCanonical.get(normalizeFilePath(file).toLowerCase());
+        if (!canonical) continue;
+        const expectedConfigKey = targetConfigByFile.get(canonical)?.configKey ?? '';
+        const canonicalSheetKey = makeSheetKey(canonical, sheet);
+        if (!forceRefresh && loadedSheetConfigKeys.get(canonicalSheetKey) === expectedConfigKey) {
+          newDictData.set(canonicalSheetKey, v);
         }
       }
 
-      const uniqueFiles = [...new Set(allFiles)];
-      excelFilesInFolder.value = uniqueFiles;
+      const totalItems = uniqueFiles.length;
+      for (let i = 0; i < totalItems; i++) {
+        if (token !== activeScanToken) return;
+        const f = uniqueFiles[i];
+        const fileName = f.split(/[/\\]/).pop() || f;
+        showLoading(`Analyzing file: ${i + 1}/${totalItems} (${fileName})`);
+        updateProgress(Math.round(((i + 0.5) / totalItems) * 100));
 
-      const totalItems = excelFilesInFolder.value.length;
-      let processed = 0;
-      const newSheetCounts: Record<string, number> = {};
-      const newFileSheets = new Map<string, string[]>();
-      const newMetadata = { ...sheetMetadata.value };
-      const newRowCounts = { ...sheetRowCounts.value };
-
-      for (const f of excelFilesInFolder.value) {
         try {
-          processed++;
-          const progressMsg = `Analyzing file: ${processed}/${totalItems} (${f.split(/[/\\]/).pop()})`;
-          showLoading(progressMsg);
-          updateProgress(Math.round(((processed - 0.5) / totalItems) * 100));
+          const { config, configKey } = targetConfigByFile.get(f)!;
+          const cached = forceRefresh ? null : await loadCache(f, configKey);
+          if (token !== activeScanToken) return;
 
-          // Try cache first
-          const cached = forceRefresh ? null : await loadCache(f);
-          if (cached && cached.sheetNames && cached.sheetMetadata) {
-            console.log(`[TranslateManager] Loaded file info from cache: ${f}`);
+          if (cached && Array.isArray(cached.sheetNames) && cached.sheetNames.length > 0) {
             newSheetCounts[f] = cached.sheetNames.length;
             newFileSheets.set(f, cached.sheetNames);
-            Object.keys(cached.sheetMetadata).forEach(sheetName => {
-              const key = `${f}::${sheetName}`;
-              newMetadata[key] = cached.sheetMetadata[sheetName];
-              newRowCounts[key] = cached.sheetMetadata[sheetName].rowCount;
-            });
+
+            for (const sheetName of cached.sheetNames) {
+              const key = makeSheetKey(f, sheetName);
+              const meta = normalizeSheetMetadata(cached.sheetMetadata?.[sheetName]);
+              newMetadata[key] = meta;
+              newRowCounts[key] = meta.rowCount;
+            }
+
+            if (cached.sheetMappings && typeof cached.sheetMappings === 'object') {
+              for (const [sheetName, mapObj] of Object.entries(cached.sheetMappings)) {
+                const key = makeSheetKey(f, sheetName);
+                newDictData.set(key, new Map(Object.entries(mapObj as Record<string, string>)));
+                loadedSheetConfigKeys.set(key, configKey);
+              }
+            }
+
+            // Re-hydrate any currently selected sheets of this file that aren't in newDictData yet
+            const missingSelectedSheets: string[] = [];
+            for (const selKey of selectedSheets.value) {
+              const parsedSel = parseSheetKey(selKey);
+              if (parsedSel.file === f && !newDictData.has(selKey)) {
+                missingSelectedSheets.push(parsedSel.sheet);
+              }
+            }
+            if (missingSelectedSheets.length > 0) {
+              const b64 = await readBinary(f);
+              if (token !== activeScanToken) return;
+              const workbook = XLSX.read(toUint8Array(b64), {
+                type: 'array',
+                cellStyles: false,
+                cellHTML: false,
+                cellNF: false
+              });
+              const nextMappings = { ...(cached.sheetMappings || {}) };
+              for (const sName of missingSelectedSheets) {
+                if (workbook.Sheets[sName]) {
+                  const mapping = parseTechnicalSheet(workbook.Sheets[sName], config);
+                  const sKey = makeSheetKey(f, sName);
+                  newDictData.set(sKey, mapping);
+                  loadedSheetConfigKeys.set(sKey, configKey);
+                  nextMappings[sName] = Object.fromEntries(mapping);
+                }
+              }
+              await saveCache(f, {
+                ...cached,
+                configKey,
+                sheetMappings: nextMappings
+              });
+            }
+
+            loadedFileConfigKeys.set(f, configKey);
           } else {
             const b64 = await readBinary(f);
-            const workbook = XLSX.read(b64, { type: 'array' });
+            if (token !== activeScanToken) return;
+
+            const workbook = XLSX.read(toUint8Array(b64), {
+              type: 'array',
+              cellStyles: false,
+              cellHTML: false,
+              cellNF: false
+            });
 
             newSheetCounts[f] = workbook.SheetNames.length;
             newFileSheets.set(f, workbook.SheetNames);
 
-            const fileMetadata: Record<string, any> = {};
-            workbook.SheetNames.forEach(name => {
-              const meta = extractSheetMetadata(workbook.Sheets[name]);
-              const key = `${f}::${name}`;
+            const fileMetadata: Record<string, SheetMetadata> = {};
+            for (const name of workbook.SheetNames) {
+              const meta = extractSheetMetadata(workbook.Sheets[name], config);
+              const key = makeSheetKey(f, name);
               newMetadata[key] = meta;
               newRowCounts[key] = meta.rowCount;
               fileMetadata[name] = meta;
-            });
+            }
 
-            // Save to cache (initial scan only saves metadata)
+            // Immediately re-parse any currently selected sheets using the updated config
+            const sheetMappingsToSave: Record<string, Record<string, string>> = {};
+            for (const selKey of selectedSheets.value) {
+              const parsedSel = parseSheetKey(selKey);
+              if (parsedSel.file === f && workbook.Sheets[parsedSel.sheet]) {
+                const mapping = parseTechnicalSheet(workbook.Sheets[parsedSel.sheet], config);
+                newDictData.set(selKey, mapping);
+                loadedSheetConfigKeys.set(selKey, configKey);
+                sheetMappingsToSave[parsedSel.sheet] = Object.fromEntries(mapping);
+              }
+            }
+
             await saveCache(f, {
+              configKey,
               sheetNames: workbook.SheetNames,
               sheetMetadata: fileMetadata,
-              sheetMappings: {} // Will be populated on demand
+              sheetMappings: sheetMappingsToSave,
+              allSheetsParsed: false
             });
-          }
 
-          updateProgress(Math.round((processed / totalItems) * 100));
-          await new Promise(resolve => setTimeout(resolve, 0));
+            loadedFileConfigKeys.set(f, configKey);
+          }
         } catch (err) {
+          const errMsg = err instanceof Error ? err.message : String(err);
           console.error(`[TranslateManager] Failed to scan contents for ${f}:`, err);
+          newErrors[f] = errMsg;
         }
+
+        if (token !== activeScanToken) return;
+
+        // Progressive UI update after each file
+        fileSheetCounts.value = { ...newSheetCounts };
+        fileSheetsData.value = new Map(newFileSheets);
+        sheetMetadata.value = { ...newMetadata };
+        sheetRowCounts.value = { ...newRowCounts };
+        fileLoadErrors.value = { ...newErrors };
+        advancedDictData.value = new Map(newDictData);
+
+        updateProgress(Math.round(((i + 1) / totalItems) * 100));
+        await new Promise(resolve => setTimeout(resolve, 0));
       }
-      fileSheetCounts.value = newSheetCounts;
-      fileSheetsData.value = newFileSheets;
-      sheetMetadata.value = newMetadata;
-      sheetRowCounts.value = newRowCounts;
+
+      if (token === activeScanToken) {
+        updateCachedWords();
+      }
     } catch (e) {
       console.error('[TranslateManager] Failed to load files from folders:', e);
     } finally {
@@ -472,276 +644,328 @@ export function useTranslateManager() {
     }
   };
 
-  const loadFilesFromFolder = async (folderPath: string) => {
-    await loadFilesFromMultipleFolders([folderPath]);
-  };
+  const selectExcelFile = async (filePath: string, forceRetry = false) => {
+    const config = getConfigForFile(filePath);
+    const configKey = serializeConfig(config);
+    const existingSheets = fileSheetsData.value.get(filePath);
+    const hasError = Boolean(fileLoadErrors.value[filePath]);
+    if (
+      !forceRetry &&
+      existingSheets &&
+      existingSheets.length > 0 &&
+      !hasError &&
+      loadedFileConfigKeys.get(filePath) === configKey
+    ) {
+      return;
+    }
 
-  const selectExcelFile = async (filePath: string) => {
-    if (!fileSheetsData.value.has(filePath)) {
-      try {
-        // Try cache first
-        const cached = await loadCache(filePath);
-        if (cached && cached.sheetNames && cached.sheetMetadata) {
-          console.log(`[TranslateManager] Loaded sheet info from cache for selected file: ${filePath}`);
+    const nextLoading = new Set(loadingFiles.value);
+    nextLoading.add(filePath);
+    loadingFiles.value = nextLoading;
+
+    try {
+      if (!forceRetry) {
+        const cached = await loadCache(filePath, configKey);
+        if (cached && Array.isArray(cached.sheetNames) && cached.sheetNames.length > 0) {
           const newFileSheets = new Map(fileSheetsData.value);
           newFileSheets.set(filePath, cached.sheetNames);
           fileSheetsData.value = newFileSheets;
+          fileSheetCounts.value = { ...fileSheetCounts.value, [filePath]: cached.sheetNames.length };
 
           const newMetadata = { ...sheetMetadata.value };
           const newRowCounts = { ...sheetRowCounts.value };
-          Object.keys(cached.sheetMetadata).forEach(sheetName => {
-            const key = `${filePath}::${sheetName}`;
-            newMetadata[key] = cached.sheetMetadata[sheetName];
-            newRowCounts[key] = cached.sheetMetadata[sheetName].rowCount;
-          });
+          for (const sheetName of cached.sheetNames) {
+            const key = makeSheetKey(filePath, sheetName);
+            const meta = normalizeSheetMetadata(cached.sheetMetadata?.[sheetName]);
+            newMetadata[key] = meta;
+            newRowCounts[key] = meta.rowCount;
+          }
           sheetMetadata.value = newMetadata;
           sheetRowCounts.value = newRowCounts;
+
+          if (cached.sheetMappings && typeof cached.sheetMappings === 'object') {
+            const newDict = new Map(advancedDictData.value);
+            for (const [sheetName, mapObj] of Object.entries(cached.sheetMappings)) {
+              const sKey = makeSheetKey(filePath, sheetName);
+              newDict.set(
+                sKey,
+                new Map(Object.entries(mapObj as Record<string, string>))
+              );
+              loadedSheetConfigKeys.set(sKey, configKey);
+            }
+            advancedDictData.value = newDict;
+          }
+
+          loadedFileConfigKeys.set(filePath, configKey);
+          if (fileLoadErrors.value[filePath]) {
+            const nextErrors = { ...fileLoadErrors.value };
+            delete nextErrors[filePath];
+            fileLoadErrors.value = nextErrors;
+          }
           return;
         }
-
-        const b64 = await readBinary(filePath);
-        const workbook = XLSX.read(b64, { type: 'array' });
-
-        const newFileSheets = new Map(fileSheetsData.value);
-        newFileSheets.set(filePath, workbook.SheetNames);
-        fileSheetsData.value = newFileSheets;
-
-        const newMetadata = { ...sheetMetadata.value };
-        const newRowCounts = { ...sheetRowCounts.value };
-
-        const fileMetadata: Record<string, any> = {};
-        workbook.SheetNames.forEach(name => {
-          const metadata = extractSheetMetadata(workbook.Sheets[name]);
-          const key = `${filePath}::${name}`;
-          newMetadata[key] = metadata;
-          newRowCounts[key] = metadata.rowCount;
-          fileMetadata[name] = metadata;
-        });
-
-        sheetMetadata.value = newMetadata;
-        sheetRowCounts.value = newRowCounts;
-
-        // Save to cache
-        await saveCache(filePath, {
-          sheetNames: workbook.SheetNames,
-          sheetMetadata: fileMetadata,
-          sheetMappings: {}
-        });
-      } catch (e) {
-        console.error('[TranslateManager] Failed to read sheets:', e);
       }
+
+      const b64 = await readBinary(filePath);
+      const workbook = XLSX.read(toUint8Array(b64), {
+        type: 'array',
+        cellStyles: false,
+        cellHTML: false,
+        cellNF: false
+      });
+
+      const newFileSheets = new Map(fileSheetsData.value);
+      newFileSheets.set(filePath, workbook.SheetNames);
+      fileSheetsData.value = newFileSheets;
+      fileSheetCounts.value = { ...fileSheetCounts.value, [filePath]: workbook.SheetNames.length };
+
+      const newMetadata = { ...sheetMetadata.value };
+      const newRowCounts = { ...sheetRowCounts.value };
+      const fileMetadata: Record<string, SheetMetadata> = {};
+
+      for (const name of workbook.SheetNames) {
+        const meta = extractSheetMetadata(workbook.Sheets[name], config);
+        const key = makeSheetKey(filePath, name);
+        newMetadata[key] = meta;
+        newRowCounts[key] = meta.rowCount;
+        fileMetadata[name] = meta;
+      }
+
+      sheetMetadata.value = newMetadata;
+      sheetRowCounts.value = newRowCounts;
+
+      if (fileLoadErrors.value[filePath]) {
+        const nextErrors = { ...fileLoadErrors.value };
+        delete nextErrors[filePath];
+        fileLoadErrors.value = nextErrors;
+      }
+
+      loadedFileConfigKeys.set(filePath, configKey);
+
+      await saveCache(filePath, {
+        configKey,
+        sheetNames: workbook.SheetNames,
+        sheetMetadata: fileMetadata,
+        sheetMappings: {},
+        allSheetsParsed: false
+      });
+    } catch (e) {
+      const msg = e instanceof Error ? e.message : String(e);
+      console.error(`[TranslateManager] Failed to read sheets for ${filePath}:`, e);
+      fileLoadErrors.value = { ...fileLoadErrors.value, [filePath]: msg };
+    } finally {
+      const doneLoading = new Set(loadingFiles.value);
+      doneLoading.delete(filePath);
+      loadingFiles.value = doneLoading;
     }
   };
 
   const toggleExcelFile = async (filePath: string) => {
-    if (selectedFiles.value.has(filePath)) {
-      selectedFiles.value.delete(filePath);
-      // Automatically deselect all sheets of this file
-      const newSelectedSheets = new Set(selectedSheets.value);
-      const newActiveSheets = new Set(activeSheets.value);
-      const newDictData = new Map(advancedDictData.value);
-      for (const s of newSelectedSheets) {
-        if (s.startsWith(`${filePath}::`)) {
-          newSelectedSheets.delete(s);
-          newActiveSheets.delete(s);
-          newDictData.delete(s);
-        }
-      }
-      selectedSheets.value = newSelectedSheets;
-      activeSheets.value = newActiveSheets;
-      advancedDictData.value = newDictData;
+    const nextSelected = new Set(selectedFiles.value);
+    if (nextSelected.has(filePath)) {
+      nextSelected.delete(filePath);
     } else {
-      selectedFiles.value.add(filePath);
+      nextSelected.add(filePath);
       await selectExcelFile(filePath);
     }
+    selectedFiles.value = nextSelected;
     updateCachedWords();
   };
 
-  
-  /**
-   * Gets the AppData mirror directory for a given source folder.
-   * e.g., "C:/Users/.../02.テーブル定義書" → "%APPDATA%/vinx_universal/cache/02.テーブル定義書"
-   */
-  const getCacheMirrorDir = async (sourceFolderPath: string): Promise<string> => {
-    const configDir = await invoke<string>('get_app_config_dir');
-    const folderName = sourceFolderPath.replace(/\\/g, '/').replace(/\/$/, '').split('/').pop() || 'default';
-    return `${configDir}/cache/${folderName}`.replace(/\\/g, '/');
+  const clearSelectedFiles = () => {
+    if (selectedFiles.value.size === 0) return;
+    selectedFiles.value = new Set();
   };
 
-  const loadTechDictionaryCache = async () => {
-    try {
-      const newMap = new Map<string, Map<string, string>>();
-      const newMeta: Record<string, SheetMetadata> = {};
-      let totalSheets = 0;
-
-      // Collect all source folders from active groups
-      const sourceFolders = new Set<string>();
-      for (const group of advancedTranslateGroups.value) {
-        if (!group.active) continue;
-        for (const p of group.paths) {
-          if (p.type === 'folder') sourceFolders.add(p.path.replace(/\\/g, '/'));
-        }
-      }
-
-      for (const sourceFolder of sourceFolders) {
-        try {
-          const mirrorDir = await getCacheMirrorDir(sourceFolder);
-          const jsonFiles = await invoke<string[]>('list_files_in_dir', { path: mirrorDir, extension: 'json' });
-
-          for (const jsonFile of jsonFiles) {
-            try {
-              const content = await invoke<string>('read_file_content', { path: jsonFile });
-              const fileData = JSON.parse(content) as Record<string, any>;
-
-              for (const [sheetName, sheetData] of Object.entries(fileData)) {
-                const fullKey = sheetData.fullKey || `${sheetData.filePath}::${sheetName}`;
-                newMap.set(fullKey, new Map(Object.entries(sheetData.columns || {})));
-                newMeta[fullKey] = { logicalName: sheetData.jp, physicalName: sheetData.en, rowCount: sheetData.rowCount || 0 };
-                totalSheets++;
-              }
-            } catch (e) {
-              console.warn(`[TranslateManager] Skip invalid JSON: ${jsonFile}`, e);
-            }
-          }
-        } catch (e) {
-          console.warn(`[TranslateManager] No mirror dir for: ${sourceFolder}`, e);
-        }
-      }
-
-      advancedDictData.value = newMap;
-      sheetMetadata.value = newMeta;
-      console.log(`[TranslateManager] Loaded tech dictionary from mirror cache (${totalSheets} sheets)`);
-      return totalSheets > 0;
-    } catch (e) {
-      console.error("[TranslateManager] Failed to load tech dictionary cache:", e);
-      return false;
-    }
+  const retryLoadFile = async (filePath: string) => {
+    await selectExcelFile(filePath, true);
+    updateCachedWords();
   };
 
   const rebuildTechDictionaryCache = async () => {
-    try {
-      startLoading("Rebuilding Technical Dictionary Cache...");
+    startLoading('Rebuilding Technical Dictionary Cache...');
 
-      // Collect all source folders from active groups
-      const sourceFolders = new Set<string>();
+    try {
+      const sourcePaths: string[] = [];
       for (const group of advancedTranslateGroups.value) {
         if (!group.active) continue;
         for (const p of group.paths) {
-          if (p.type === 'folder') sourceFolders.add(p.path.replace(/\\/g, '/'));
-        }
-      }
-
-      // Group excel files by their parent folder
-      for (const sourceFolder of sourceFolders) {
-        const mirrorDir = await getCacheMirrorDir(sourceFolder);
-
-        // Create mirror directory in AppData
-        await invoke('create_dir_all', { path: mirrorDir });
-        console.log(`[TranslateManager] Created mirror dir: ${mirrorDir}`);
-
-        // Get all excel files in this source folder
-        const excelFiles = excelFilesInFolder.value.filter(f => {
-          const normalized = f.replace(/\\/g, '/');
-          return normalized.startsWith(sourceFolder);
-        });
-
-        for (const filePath of excelFiles) {
-          try {
-            const b64 = await readBinary(filePath);
-            const workbook = XLSX.read(b64, { type: 'array' });
-            const config = getConfigForFile(filePath);
-
-            const fileJson: Record<string, any> = {};
-
-            for (const sheetName of workbook.SheetNames) {
-              // Skip sheets with Japanese characters
-              if (/[\u3000-\u303F\u3040-\u309F\u30A0-\u30FF\uFF00-\uFFEF\u4E00-\u9FAF]/.test(sheetName)) {
-                continue;
-              }
-
-              const worksheet = workbook.Sheets[sheetName];
-              const meta = extractSheetMetadata(worksheet, config);
-              const mapping = parseTechnicalSheet(worksheet, config);
-
-              fileJson[sheetName] = {
-                fullKey: `${filePath}::${sheetName}`,
-                filePath,
-                jp: meta.logicalName,
-                en: meta.physicalName,
-                rowCount: meta.rowCount,
-                columns: Object.fromEntries(mapping)
-              };
-            }
-
-            // Write JSON file with same name as Excel file
-            const fileName = filePath.replace(/\\/g, '/').split('/').pop()?.replace(/\.xlsx?$/i, '') || 'unknown';
-            const jsonPath = `${mirrorDir}/${fileName}.json`;
-            await invoke('save_file_content', { path: jsonPath, content: JSON.stringify(fileJson, null, 2) });
-            console.log(`[TranslateManager] Saved cache: ${jsonPath}`);
-          } catch (e) {
-            console.error(`[TranslateManager] Failed to parse ${filePath}:`, e);
+          if (p.path && !sourcePaths.includes(p.path)) {
+            sourcePaths.push(p.path);
           }
         }
       }
 
-      await loadTechDictionaryCache();
+      const files = sourcePaths.length > 0
+        ? await discoverExcelFiles(sourcePaths)
+        : excelFilesInFolder.value;
+
+      if (files.length > 0) {
+        excelFilesInFolder.value = files;
+      }
+
+      const newFileSheets = new Map(fileSheetsData.value);
+      const newSheetCounts = { ...fileSheetCounts.value };
+      const newMetadata = { ...sheetMetadata.value };
+      const newRowCounts = { ...sheetRowCounts.value };
+      const newDictData = new Map(advancedDictData.value);
+      const newErrors = { ...fileLoadErrors.value };
+
+      const total = files.length;
+      for (let i = 0; i < total; i++) {
+        const filePath = files[i];
+        const fileName = filePath.split(/[/\\]/).pop() || filePath;
+        showLoading(`Parsing cache: ${i + 1}/${total} (${fileName})`);
+        updateProgress(Math.round((i / Math.max(1, total)) * 100));
+
+        try {
+          const b64 = await readBinary(filePath);
+          const workbook = XLSX.read(toUint8Array(b64), {
+            type: 'array',
+            cellStyles: false,
+            cellHTML: false,
+            cellNF: false
+          });
+          const config = getConfigForFile(filePath);
+          const configKey = serializeConfig(config);
+
+          const fileMetadata: Record<string, SheetMetadata> = {};
+          const sheetMappings: Record<string, Record<string, string>> = {};
+
+          newFileSheets.set(filePath, workbook.SheetNames);
+          newSheetCounts[filePath] = workbook.SheetNames.length;
+
+          // Clear stale in-memory mappings for this file before re-populating
+          const prefix = `${filePath}::`;
+          for (const existingKey of Array.from(newDictData.keys())) {
+            if (existingKey.startsWith(prefix)) newDictData.delete(existingKey);
+          }
+          for (const existingKey of Array.from(loadedSheetConfigKeys.keys())) {
+            if (existingKey.startsWith(prefix)) loadedSheetConfigKeys.delete(existingKey);
+          }
+
+          for (const sheetName of workbook.SheetNames) {
+            const worksheet = workbook.Sheets[sheetName];
+            const meta = extractSheetMetadata(worksheet, config);
+            const mapping = parseTechnicalSheet(worksheet, config);
+            const key = makeSheetKey(filePath, sheetName);
+
+            fileMetadata[sheetName] = meta;
+            newMetadata[key] = meta;
+            newRowCounts[key] = meta.rowCount;
+
+            if (mapping.size > 0) {
+              sheetMappings[sheetName] = Object.fromEntries(mapping);
+              newDictData.set(key, mapping);
+            }
+            loadedSheetConfigKeys.set(key, configKey);
+          }
+
+          loadedFileConfigKeys.set(filePath, configKey);
+          delete newErrors[filePath];
+
+          await saveCache(filePath, {
+            configKey,
+            sheetNames: workbook.SheetNames,
+            sheetMetadata: fileMetadata,
+            sheetMappings,
+            allSheetsParsed: true
+          });
+        } catch (e) {
+          const errMsg = e instanceof Error ? e.message : String(e);
+          console.error(`[TranslateManager] Failed to rebuild cache for ${filePath}:`, e);
+          newErrors[filePath] = errMsg;
+        }
+
+        updateProgress(Math.round(((i + 1) / Math.max(1, total)) * 100));
+        await new Promise(resolve => setTimeout(resolve, 0));
+      }
+
+      fileSheetsData.value = newFileSheets;
+      fileSheetCounts.value = newSheetCounts;
+      sheetMetadata.value = newMetadata;
+      sheetRowCounts.value = newRowCounts;
+      advancedDictData.value = newDictData;
+      fileLoadErrors.value = newErrors;
+
+      updateCachedWords();
     } catch (e) {
-      console.error("[TranslateManager] Failed to rebuild tech dictionary cache:", e);
+      console.error('[TranslateManager] Failed to rebuild tech dictionary cache:', e);
+      throw e;
     } finally {
       stopLoading();
     }
   };
 
   const loadSingleSheet = async (filePath: string, sheetName: string) => {
-    const sheetKey = `${filePath}::${sheetName}`;
-    if (advancedDictData.value.has(sheetKey)) return;
+    const sheetKey = makeSheetKey(filePath, sheetName);
+    const config = getConfigForFile(filePath);
+    const configKey = serializeConfig(config);
+
+    if (
+      advancedDictData.value.has(sheetKey) &&
+      loadedSheetConfigKeys.get(sheetKey) === configKey
+    ) {
+      return;
+    }
 
     try {
       startLoading(`Loading sheet: ${sheetName}...`);
 
-      // Try cache first
-      const { loadCache, saveCache } = useCacheManager();
-      const cached = await loadCache(filePath);
-      const config = getConfigForFile(filePath);
-      
-      let isValidCache = false;
-      if (cached && cached.sheetMappings && cached.sheetMappings[sheetName]) {
-        const cachedConfigStr = JSON.stringify(cached.config || {});
-        const currentConfigStr = JSON.stringify(config || {});
-        if (cachedConfigStr === currentConfigStr) {
-          isValidCache = true;
-        }
-      }
+      const cached = await loadCache(filePath, configKey);
 
-      if (isValidCache) {
-        console.log(`[TranslateManager] Loaded sheet mapping from cache: ${sheetKey}`);
-        const mapping = new Map(Object.entries(cached.sheetMappings[sheetName]));
+      if (cached && cached.sheetMappings && cached.sheetMappings[sheetName]) {
+        const mapping = new Map(Object.entries(cached.sheetMappings[sheetName] as Record<string, string>));
         const newMap = new Map(advancedDictData.value);
-        newMap.set(sheetKey, mapping as Map<string, string>);
+        newMap.set(sheetKey, mapping);
         advancedDictData.value = newMap;
+        loadedSheetConfigKeys.set(sheetKey, configKey);
         return;
       }
 
-      // Fallback to Excel
       const b64 = await readBinary(filePath);
-      const workbook = XLSX.read(b64, { type: 'array' });
+      const workbook = XLSX.read(toUint8Array(b64), {
+        type: 'array',
+        cellStyles: false,
+        cellHTML: false,
+        cellNF: false
+      });
       const worksheet = workbook.Sheets[sheetName];
       if (!worksheet) return;
 
       const mapping = parseTechnicalSheet(worksheet, config);
-      if (mapping && mapping.size > 0) {
-        console.log(`[TranslateManager] Loaded ${mapping.size} mappings from sheet: ${sheetName}`);
-        const newMap = new Map(advancedDictData.value);
-        newMap.set(sheetKey, mapping);
-        advancedDictData.value = newMap;
+      const meta = extractSheetMetadata(worksheet, config);
 
-        // Update cache with this sheet's data
-        if (cached) {
-          if (!cached.sheetMappings) cached.sheetMappings = {};
-          cached.sheetMappings[sheetName] = Object.fromEntries(mapping);
-          cached.config = config;
-          await saveCache(filePath, cached);
+      sheetMetadata.value = { ...sheetMetadata.value, [sheetKey]: meta };
+      sheetRowCounts.value = { ...sheetRowCounts.value, [sheetKey]: meta.rowCount };
+
+      const newMap = new Map(advancedDictData.value);
+      newMap.set(sheetKey, mapping);
+      advancedDictData.value = newMap;
+      loadedSheetConfigKeys.set(sheetKey, configKey);
+
+      if (cached && Array.isArray(cached.sheetNames) && cached.sheetNames.length > 0) {
+        const nextMappings = { ...(cached.sheetMappings || {}) };
+        nextMappings[sheetName] = Object.fromEntries(mapping);
+        const nextMetadata = { ...(cached.sheetMetadata || {}), [sheetName]: meta };
+        await saveCache(filePath, {
+          ...cached,
+          configKey,
+          sheetMetadata: nextMetadata,
+          sheetMappings: nextMappings
+        });
+      } else {
+        const fileMetadata: Record<string, SheetMetadata> = {};
+        for (const name of workbook.SheetNames) {
+          fileMetadata[name] = extractSheetMetadata(workbook.Sheets[name], config);
         }
+        await saveCache(filePath, {
+          configKey,
+          sheetNames: workbook.SheetNames,
+          sheetMetadata: fileMetadata,
+          sheetMappings: { [sheetName]: Object.fromEntries(mapping) },
+          allSheetsParsed: false
+        });
       }
     } catch (err) {
       console.error(`[TranslateManager] Error loading sheet ${sheetName}:`, err);
@@ -759,17 +983,14 @@ export function useTranslateManager() {
     dictionaryData.value.forEach(d => {
       const tVal = (d[targetKey] || '').toString().trim();
 
-      // We want to map EVERYTHING ELSE to tVal
-      ['jp', 'en', 'vi'].forEach(l => {
-        const sVal = (d[l as 'jp' | 'en' | 'vi'] || '').toString().trim();
+      (['jp', 'en', 'vi'] as const).forEach(l => {
+        const sVal = (d[l] || '').toString().trim();
         if (sVal && sVal !== tVal) {
-          // Add mapping from sVal to tVal
           lookup.set(sVal, tVal);
           sourceSet.add(sVal);
         }
       });
 
-      // Also ensure target itself is in targetSet for highlighting
       if (tVal) targetSet.add(tVal);
     });
 
@@ -779,127 +1000,31 @@ export function useTranslateManager() {
   };
 
   const updateCachedWords = () => {
-    const sourceSet = new Set<string>();
-    const targetSet = new Set<string>();
-    const lookup = new Map<string, string>();
-    const sourceMap = new Map<string, WordSourceInfo>();
-
-    // Helper to add word mapping with direction awareness
-    const addToLookup = (l: string, p: string, info: WordSourceInfo) => {
-      const logical = l?.toString().trim();
-      const physical = p?.toString().trim();
-      if (!logical || !physical) return;
-      let source = '';
-      let target = '';
-
-      if (sharedTargetLang.value === 'jp') {
-        source = physical; // Translate from English (Physical)
-        target = logical;  // To Japanese (Logical)
-      } else if (sharedTargetLang.value === 'en') {
-        source = logical;  // Translate from Japanese (Logical)
-        target = physical; // To English (Physical)
-      } else if (sharedTargetLang.value === 'vi') {
-        // For Vietnamese, we allow both directions to be highlighted
-        sourceSet.add(logical);
-        sourceSet.add(physical);
-        sourceMap.set(logical, info);
-        sourceMap.set(physical, info);
-        
-        // Fix for ONLY mode: Try to fetch VI translation from Base Dictionary
-        const viLogical = baseLookupPart.value.get(logical);
-        const viPhysical = baseLookupPart.value.get(physical);
-        
-        if (viLogical) {
-          lookup.set(logical, viLogical);
-          targetSet.add(viLogical);
-          sourceMap.set(viLogical, info);
-        }
-        if (viPhysical) {
-          lookup.set(physical, viPhysical);
-          targetSet.add(viPhysical);
-          sourceMap.set(viPhysical, info);
-        }
-        return;
-      }
-
-      if (source && target && !lookup.has(source)) {
-        lookup.set(source, target);
-        sourceSet.add(source);
-        targetSet.add(target);
-        
-        // Map both source and target for highlighting purposes
-        sourceMap.set(source, info);
-        sourceMap.set(target, info);
-      }
-    };
-
-    // 1. Process Active Sheets first (Insertion order = "First selected wins")
+    const activeSheetEntries: SheetLookupEntry[] = [];
     activeSheets.value.forEach(fullKey => {
-      const parts = fullKey.split('::');
-      const sheetName = parts[parts.length - 1];
-      const info: WordSourceInfo = { type: 'tech', source: sheetName };
-
-      // 1.1 Add Table/Sheet Name from Metadata
+      const { sheet: sheetName } = parseSheetKey(fullKey);
       const meta = sheetMetadata.value[fullKey];
-      if (meta) {
-        addToLookup(meta.logicalName, meta.physicalName, info);
-      }
-
-      // 1.2 Add Columns mappings
-      const mapping = advancedDictData.value.get(fullKey);
-      if (mapping) {
-        mapping.forEach((physical, logical) => addToLookup(logical, physical, info));
-      }
-    });
-
-    // 2. Process Base Dictionary (always check for 'composed' even if in ONLY mode)
-    const baseInfo: WordSourceInfo = { type: 'base', source: 'Base Dictionary' };
-    
-    baseLookupPart.value.forEach((target, source) => {
-      const isJpText = (text: string) => /[\u3000-\u303F\u3040-\u309F\u30A0-\u30FF\uFF00-\uFFEF\u4E00-\u9FAF]/.test(text || '');
-      if (sharedTargetLang.value === 'jp' && isJpText(source)) return;
-      const exists = lookup.has(source);
-      if (exists) {
-        // It's in both tech and base -> mark as composed
-        const existing = sourceMap.get(source);
-        if (existing && existing.type === 'tech') {
-          sourceMap.set(source, { ...existing, type: 'composed' });
-          // Also update target if it exists
-          const existingTarget = sourceMap.get(lookup.get(source)!);
-          if (existingTarget && existingTarget.type === 'tech') {
-            sourceMap.set(lookup.get(source)!, { ...existingTarget, type: 'composed' });
-          }
-        }
-      } else if (!isOnlySelectedSheets.value) {
-        // Only in base and not in ONLY mode
-        lookup.set(source, target);
-        sourceSet.add(source);
-        targetSet.add(target);
-        
-        if (!sourceMap.has(source)) sourceMap.set(source, baseInfo);
-        if (!sourceMap.has(target)) sourceMap.set(target, baseInfo);
-      }
-    });
-
-    if (!isOnlySelectedSheets.value) {
-      baseTargetWords.value.forEach(word => {
-        targetSet.add(word);
-        if (!sourceMap.has(word)) {
-          sourceMap.set(word, baseInfo);
-        } else {
-          const existing = sourceMap.get(word);
-          if (existing && existing.type === 'tech') {
-            sourceMap.set(word, { ...existing, type: 'composed' });
-          }
-        }
+      activeSheetEntries.push({
+        sheetName,
+        logicalName: meta?.logicalName,
+        physicalName: meta?.physicalName,
+        mapping: advancedDictData.value.get(fullKey)
       });
-    }
+    });
 
-    sourceWordsList.value = Array.from(sourceSet).sort((a, b) => b.length - a.length);
-    targetWordsList.value = Array.from(targetSet).sort((a, b) => b.length - a.length);
-    cachedLookup.value = lookup;
-    wordSourceMap.value = sourceMap;
-    translationRegex.value = buildTranslationRegex(lookup);
+    const built = buildTranslationLookup({
+      targetLang: sharedTargetLang.value,
+      onlySelectedSheets: isOnlySelectedSheets.value,
+      activeSheetEntries,
+      baseLookup: baseLookupPart.value,
+      baseTargetWords: baseTargetWords.value
+    });
+
+    sourceWordsList.value = built.sourceWordsList;
+    targetWordsList.value = built.targetWordsList;
+    cachedLookup.value = built.lookup;
+    wordSourceMap.value = built.wordSourceMap;
+    translationRegex.value = built.regex;
 
     performQuickTranslate();
   };
@@ -908,129 +1033,191 @@ export function useTranslateManager() {
     translateOutput.value = translateText(translateInput.value, translationRegex.value, cachedLookup.value);
   };
 
-  const contentSearchMatches = ref<Map<string, string[]>>(new Map());
-
-  const searchAllSheetsForText = async (query: string) => {
-    if (!query || query.trim().length < 2) {
+  const searchAllSheetsForText = async (query: string, searchAllFiles = false) => {
+    const trimmed = (query || '').trim();
+    if (!trimmed) {
       contentSearchMatches.value = new Map();
+      lastDeepSearchQuery.value = '';
       return;
     }
-    
-    const searchTerm = query.trim().toLowerCase();
+
+    const branches = parseSearchQuery(trimmed);
+    if (branches.length === 0) {
+      contentSearchMatches.value = new Map();
+      lastDeepSearchQuery.value = '';
+      return;
+    }
+
     const matchesMap = new Map<string, string[]>();
-    
-    startLoading(`Searching content for "${query}"...`);
-    
-    try {
-      const files = excelFilesInFolder.value;
-      const total = files.length;
-      
-      for (let i = 0; i < total; i++) {
-        const file = files[i];
-        updateProgress(Math.round((i / total) * 100));
-        
-        // Try cache first
-        const cached = await loadCache(file);
-        const config = getConfigForFile(file);
-        let mappings: Record<string, any> = {};
-        
-        const cachedConfigStr = JSON.stringify(cached?.config || {});
-        const currentConfigStr = JSON.stringify(config || {});
-        
-        if (cached && cachedConfigStr === currentConfigStr) {
-           mappings = cached.sheetMappings || {};
-        }
-        
-        // 1. Search in cached mappings
-        for (const sheetName in mappings) {
-          const mapping = mappings[sheetName];
-          const matchedCols: string[] = [];
-          for (const [logical, physical] of Object.entries(mapping)) {
-            const lMatch = logical.toLowerCase().includes(searchTerm);
-            const pMatch = physical && String(physical).toLowerCase().includes(searchTerm);
-            if (lMatch || pMatch) {
-              matchedCols.push(lMatch ? logical : String(physical));
+    isDeepSearching.value = true;
+    startLoading(`Deep searching sheets for "${trimmed}"...`);
+
+    const matchTermsAgainstBranches = (
+      values: string[],
+      sheetName: string,
+      meta?: SheetMetadata
+    ): string[] => {
+      for (const branch of branches) {
+        const excluded = branch.excludeTerms.some(ex =>
+          scoreTermAgainstText(sheetName, ex, { allowFuzzy: false }) > 0 ||
+          scoreTermAgainstText(meta?.logicalName || '', ex, { allowFuzzy: false }) > 0 ||
+          scoreTermAgainstText(meta?.physicalName || '', ex, { allowFuzzy: false }) > 0
+        );
+        if (excluded) continue;
+        if (branch.includeTerms.length === 0) continue;
+
+        const branchHits = new Set<string>();
+        let allTermsMatched = true;
+
+        for (const incTerm of branch.includeTerms) {
+          let termFound = false;
+          for (const val of values) {
+            if (scoreTermAgainstText(val, incTerm, { allowFuzzy: false }) > 0) {
+              termFound = true;
+              if (branchHits.size < 10) branchHits.add(val);
             }
           }
-          if (matchedCols.length > 0) {
-            matchesMap.set(`${file}::${sheetName}`, matchedCols);
+          if (!termFound) {
+            allTermsMatched = false;
+            break;
           }
         }
-        
-        // 2. If no mappings in cache, we MUST read the file
-        if (Object.keys(mappings).length === 0) {
-           try {
-             const b64 = await readBinary(file);
-             const workbook = XLSX.read(b64, { type: 'array' });
-             const newMappings: Record<string, any> = {};
-             
-             for (const sheetName of workbook.SheetNames) {
-               const worksheet = workbook.Sheets[sheetName];
-               const config = getConfigForFile(file);
-               const mapping = parseTechnicalSheet(worksheet, config);
-               if (mapping && mapping.size > 0) {
-                 const plainMapping = Object.fromEntries(mapping);
-                 newMappings[sheetName] = plainMapping;
-                 
-                 const matchedCols: string[] = [];
-                 for (const [logical, physical] of mapping) {
-                    const lMatch = logical.toLowerCase().includes(searchTerm);
-                    const pMatch = physical && String(physical).toLowerCase().includes(searchTerm);
-                    if (lMatch || pMatch) {
-                      matchedCols.push(lMatch ? logical : String(physical));
-                    }
-                 }
-                 if (matchedCols.length > 0) {
-                   matchesMap.set(`${file}::${sheetName}`, matchedCols);
-                 }
-               }
-             }
-             // Save to persistent cache
-             if (cached) {
-               await saveCache(file, { ...cached, sheetMappings: newMappings, config });
-             }
-           } catch (err) {
-             console.warn(`[TranslateManager] Deep search failed for ${file}:`, err);
-           }
+
+        if (allTermsMatched && branchHits.size > 0) {
+          return Array.from(branchHits);
         }
       }
+      return [];
+    };
+
+    try {
+      const filesToSearch =
+        !searchAllFiles && selectedFiles.value.size > 0
+          ? Array.from(selectedFiles.value)
+          : excelFilesInFolder.value;
+
+      const total = filesToSearch.length;
+      const updatedFileSheets = new Map(fileSheetsData.value);
+      const updatedSheetCounts = { ...fileSheetCounts.value };
+      const updatedMetadata = { ...sheetMetadata.value };
+      const updatedRowCounts = { ...sheetRowCounts.value };
+      const updatedDict = new Map(advancedDictData.value);
+      let stateChanged = false;
+
+      for (let i = 0; i < total; i++) {
+        const file = filesToSearch[i];
+        updateProgress(Math.round((i / Math.max(1, total)) * 100));
+
+        const config = getConfigForFile(file);
+        const configKey = serializeConfig(config);
+        const cached = await loadCache(file, configKey);
+
+        if (cached && cached.allSheetsParsed === true && cached.sheetMappings) {
+          const mappings = cached.sheetMappings as Record<string, Record<string, string>>;
+          for (const sheetName of cached.sheetNames || Object.keys(mappings)) {
+            const fullKey = makeSheetKey(file, sheetName);
+            const mapping = mappings[sheetName] || {};
+            const meta = updatedMetadata[fullKey] || normalizeSheetMetadata(cached.sheetMetadata?.[sheetName]);
+
+            const candidateTerms: string[] = [];
+            for (const [logical, physical] of Object.entries(mapping)) {
+              if (logical) candidateTerms.push(logical);
+              if (physical) candidateTerms.push(String(physical));
+            }
+
+            const matched = matchTermsAgainstBranches(candidateTerms, sheetName, meta);
+            if (matched.length > 0) {
+              matchesMap.set(fullKey, matched);
+            }
+          }
+        } else {
+          try {
+            const b64 = await readBinary(file);
+            const workbook = XLSX.read(toUint8Array(b64), {
+              type: 'array',
+              cellStyles: false,
+              cellHTML: false,
+              cellNF: false
+            });
+
+            const newMappings: Record<string, Record<string, string>> = {};
+            const fileMetadata: Record<string, SheetMetadata> = {};
+
+            updatedFileSheets.set(file, workbook.SheetNames);
+            updatedSheetCounts[file] = workbook.SheetNames.length;
+            stateChanged = true;
+
+            for (const sheetName of workbook.SheetNames) {
+              const worksheet = workbook.Sheets[sheetName];
+              const meta = extractSheetMetadata(worksheet, config);
+              const mapping = parseTechnicalSheet(worksheet, config);
+              const fullKey = makeSheetKey(file, sheetName);
+
+              fileMetadata[sheetName] = meta;
+              updatedMetadata[fullKey] = meta;
+              updatedRowCounts[fullKey] = meta.rowCount;
+
+              const candidateTerms: string[] = [];
+              if (mapping && mapping.size > 0) {
+                const plainMapping = Object.fromEntries(mapping);
+                newMappings[sheetName] = plainMapping;
+                updatedDict.set(fullKey, mapping);
+                loadedSheetConfigKeys.set(fullKey, configKey);
+
+                for (const [logical, physical] of mapping) {
+                  if (logical) candidateTerms.push(logical);
+                  if (physical) candidateTerms.push(String(physical));
+                }
+              } else {
+                // Fallback for non-standard freeform sheets
+                candidateTerms.push(...extractRawSheetTerms(worksheet));
+              }
+
+              const matched = matchTermsAgainstBranches(candidateTerms, sheetName, meta);
+              if (matched.length > 0) {
+                matchesMap.set(fullKey, matched);
+              }
+            }
+
+            loadedFileConfigKeys.set(file, configKey);
+            await saveCache(file, {
+              configKey,
+              sheetNames: workbook.SheetNames,
+              sheetMetadata: fileMetadata,
+              sheetMappings: newMappings,
+              allSheetsParsed: true
+            });
+          } catch (err) {
+            console.warn(`[TranslateManager] Deep search failed for ${file}:`, err);
+          }
+        }
+      }
+
+      if (stateChanged) {
+        fileSheetsData.value = updatedFileSheets;
+        fileSheetCounts.value = updatedSheetCounts;
+        sheetMetadata.value = updatedMetadata;
+        sheetRowCounts.value = updatedRowCounts;
+        advancedDictData.value = updatedDict;
+      }
+
+      lastDeepSearchQuery.value = trimmed;
+      contentSearchMatches.value = matchesMap;
     } catch (err) {
       console.error('[TranslateManager] Deep search error:', err);
     } finally {
-      contentSearchMatches.value = matchesMap;
+      isDeepSearching.value = false;
       stopLoading();
     }
-  };
-
-  const simulateLoading = async (durationMs: number = 5000) => {
-    startLoading('Simulating Data Processing...');
-    
-    const setProgress = (p: number) => {
-      updateProgress(p);
-    };
-    
-    const steps = 100;
-    const interval = durationMs / steps;
-
-    for (let i = 0; i <= steps; i++) {
-      setProgress(i);
-      await new Promise(resolve => setTimeout(resolve, interval));
-    }
-
-    setTimeout(() => {
-      loadingState.value.show = false;
-    }, 500);
   };
 
   return {
     subTab,
     dictionaryData,
     isLoading,
-    dictionaryPath,
     localSearchQuery,
     isOnlySelectedSheets,
     isStrict,
-    advancedConfigs,
     selectedFolder,
     excelFilesInFolder,
     selectedFiles,
@@ -1040,10 +1227,15 @@ export function useTranslateManager() {
     fileSheetCounts,
     sheetRowCounts,
     sheetMetadata,
+    fileLoadErrors,
+    loadingFiles,
+    advancedDictData,
     globalLoading: loadingState,
     fileSearchQuery,
     sheetSearchQuery,
     contentSearchMatches,
+    lastDeepSearchQuery,
+    isDeepSearching,
     debouncedInput,
     translationRegex,
     cachedLookup,
@@ -1055,17 +1247,15 @@ export function useTranslateManager() {
     loadDictionary,
     loadFilesFromMultipleFolders,
     rebuildTechDictionaryCache,
-    loadTechDictionaryCache,
-
-    loadFilesFromFolder,
     selectExcelFile,
     toggleExcelFile,
+    clearSelectedFiles,
+    retryLoadFile,
     loadSingleSheet,
     updateCachedWords,
     performQuickTranslate,
     rebuildBaseDictionaryCache,
     saveDictionaryFile,
-    searchAllSheetsForText,
-    simulateLoading
+    searchAllSheetsForText
   };
 }

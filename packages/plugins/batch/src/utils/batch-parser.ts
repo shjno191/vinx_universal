@@ -559,3 +559,30 @@ function countSubClusters(cluster: BatchCluster): number {
   if (!cluster.subClusters || cluster.subClusters.length === 0) return 0;
   return cluster.subClusters.reduce((acc, c) => acc + 1 + countSubClusters(c), 0);
 }
+
+/**
+ * Updates, splits (on multi-line input), or removes a specific 1-based line
+ * inside raw batch log content while preserving original line endings.
+ */
+export function updateBatchLogLine(
+  logContent: string,
+  lineNum: number,
+  newLineContent: string
+): string {
+  const eol = logContent.includes('\r\n') ? '\r\n' : '\n';
+  const lines = logContent.split(/\r?\n/);
+  const index = lineNum - 1;
+
+  if (index < 0 || index >= lines.length) {
+    return logContent;
+  }
+
+  if (newLineContent.trim() === '') {
+    lines.splice(index, 1);
+  } else {
+    const replacementLines = newLineContent.split(/\r?\n/);
+    lines.splice(index, 1, ...replacementLines);
+  }
+
+  return lines.join(eol);
+}

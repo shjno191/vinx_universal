@@ -9,6 +9,8 @@ import {
   gitTabRepoPath, 
   advancedTranslateGroups,
   globalDictionaryPath,
+  translateSettings,
+  revertTKSettings,
   loadingTheme,
   editorSettings,
   chillSettings,
@@ -61,7 +63,26 @@ export function useAppShell() {
       if (s.last_project_root) projectRootPath.value = s.last_project_root;
       if (s.last_git_repo) gitTabRepoPath.value = s.last_git_repo;
       if (s.dictionary_path) globalDictionaryPath.value = s.dictionary_path;
-      if (s.advanced_translate_groups) advancedTranslateGroups.value = s.advanced_translate_groups;
+      if (s.advanced_translate_groups && s.advanced_translate_groups.length > 0) {
+        advancedTranslateGroups.value = s.advanced_translate_groups;
+      } else if (Array.isArray(s.advanced_translate_paths) && s.advanced_translate_paths.length > 0) {
+        const migratedGroup = {
+          id: 'default-' + Date.now(),
+          name: 'Default Group',
+          active: true,
+          paths: s.advanced_translate_paths.map((p: string) => ({
+            path: p,
+            type: /\.(xlsx|xlsm|xls)$/i.test(p) ? 'file' : 'folder'
+          }))
+        };
+        settings.value.advanced_translate_groups = [migratedGroup];
+        settings.value.advanced_translate_paths = [];
+        advancedTranslateGroups.value = [migratedGroup];
+      } else if (s.advanced_translate_groups) {
+        advancedTranslateGroups.value = s.advanced_translate_groups;
+      }
+      if (s.translate) translateSettings.value = { ...translateSettings.value, ...s.translate };
+      if (s.revert_tk) revertTKSettings.value = { ...revertTKSettings.value, ...s.revert_tk };
       if (s.editor) editorSettings.value = { ...editorSettings.value, ...s.editor };
       if (s.chill) chillSettings.value = { ...chillSettings.value, ...s.chill };
     } catch (e) {

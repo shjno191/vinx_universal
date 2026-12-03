@@ -1,5 +1,4 @@
 import { ref, computed, watch, nextTick } from 'vue';
-import { invoke } from '@tauri-apps/api/core';
 import {
   triggerOpenDiff,
   triggerEditorReload,
@@ -13,6 +12,7 @@ export interface Tab {
   content: string;
   language: string;
   path?: string;
+  encoding?: string;
   isModified?: boolean;
   isDiff?: boolean;
   diffData?: { original: string; modified: string };
@@ -20,14 +20,15 @@ export interface Tab {
   isTemp?: boolean;
   rawCsvContent?: string;
   isCsvFormatted?: boolean;
+  isExcelMode?: boolean;
 }
 
 export function useEditorTabs() {
-  const { readFile } = useFileSystem();
+  const { readFileWithEncoding, writeFileWithEncoding } = useFileSystem();
 
   // --- State ---
   const tabs = ref<Tab[]>([
-    { id: '1', name: 'untitled.s', content: '', language: 'boi-script', pane: 'left' }
+    { id: '1', name: 'untitled.s', content: '', language: 'boi-script', pane: 'left', encoding: 'UTF-8' }
   ]);
   const activeTabIdLeft = ref('1');
   const activeTabIdRight = ref('');
@@ -55,7 +56,15 @@ export function useEditorTabs() {
 
   // --- Methods ---
   let untitledCounter = 0;
-  const addTab = (name?: string, content = '', language = 'boi-script', path?: string, pane: 'left' | 'right' = 'left', isTemp: boolean = false) => {
+  const addTab = (
+    name?: string,
+    content = '',
+    language = 'boi-script',
+    path?: string,
+    pane: 'left' | 'right' = 'left',
+    isTemp: boolean = false,
+    encoding: string = 'UTF-8'
+  ) => {
     let finalName = name;
     if (!finalName || finalName === 'untitled.s') {
         finalName = untitledCounter === 0 ? 'untitled.s' : `untitled${untitledCounter}.s`;
@@ -63,7 +72,7 @@ export function useEditorTabs() {
     }
 
     const id = Date.now().toString() + Math.random();
-    tabs.value.push({ id, name: finalName, content, language, path, pane, isTemp });
+    tabs.value.push({ id, name: finalName, content, language, path, pane, isTemp, encoding });
     if (pane === 'left') {
         activeTabIdLeft.value = id;
     } else {
@@ -133,7 +142,7 @@ export function useEditorTabs() {
         return;
       }
 
-      const content = await readFile(path);
+      const { content, encoding } = await readFileWithEncoding(path);
       const name = path.split(/[/\\]/).pop() || path;
       const ext = path.split('.').pop() || '';
       
@@ -160,7 +169,7 @@ export function useEditorTabs() {
         } catch (_) {}
       }
 
-      const id = addTab(name, initialContent, getFileLanguage(ext), path, focusedPane.value, isTemp);
+      const id = addTab(name, initialContent, getFileLanguage(ext), path, focusedPane.value, isTemp, encoding || 'UTF-8');
       if (isCsv) {
         const added = tabs.value.find(t => t.id === id);
         if (added) {
@@ -189,8 +198,8 @@ export function useEditorTabs() {
     if (!curTab || !curTab.path || curTab.isDiff) return;
 
     try {
-      const data = new TextEncoder().encode(curTab.content);
-      await invoke('write_file_binary', { path: curTab.path, data: Array.from(data) });
+      await writeFileWithEncoding(curTab.path, curTab.content, curTab.encoding || 'UTF-8');
+      curTab.isModified = false;
 
       // Visual feedback
       const originalName = curTab.name;
@@ -210,7 +219,9 @@ export function useEditorTabs() {
     for (const tab of tabs.value) {
       if (tab.path && !tab.isDiff) {
         try {
-          tab.content = await readFile(tab.path);
+          const { content, encoding } = await readFileWithEncoding(tab.path);
+          tab.content = content;
+          tab.encoding = encoding || 'UTF-8';
         } catch (e) {
           console.warn(`[EditorTabs] Failed to reload ${tab.path}:`, e);
         }

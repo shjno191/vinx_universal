@@ -67,39 +67,136 @@ fn open_settings_file(app: tauri::AppHandle) -> Result<(), String> {
     Ok(())
 }
 
-#[tauri::command]
-fn read_file_content(path: String) -> Result<String, String> {
-    let bytes = fs::read(&path).map_err(|e| e.to_string())?;
-    
-    // Support BOM detection for UTF-8, UTF-16BE/LE
+#[derive(serde::Serialize)]
+struct FileReadResult {
+    content: String,
+    encoding: String,
+}
+
+fn decode_with_detected_encoding(bytes: &[u8]) -> FileReadResult {
+    // Support BOM detection for UTF-8, UTF-16LE, UTF-16BE
     if bytes.len() >= 3 && bytes[0] == 0xef && bytes[1] == 0xbb && bytes[2] == 0xbf {
-        return Ok(String::from_utf8_lossy(&bytes[3..]).to_string());
+        return FileReadResult {
+            content: String::from_utf8_lossy(&bytes[3..]).to_string(),
+            encoding: "UTF-8 BOM".to_string(),
+        };
     }
     if bytes.len() >= 2 {
         if bytes[0] == 0xff && bytes[1] == 0xfe {
-             let (res, _, _) = encoding_rs::UTF_16LE.decode(&bytes[2..]);
-             return Ok(res.into_owned());
+            let (res, _, _) = encoding_rs::UTF_16LE.decode(&bytes[2..]);
+            return FileReadResult {
+                content: res.into_owned(),
+                encoding: "UTF-16LE".to_string(),
+            };
         }
         if bytes[0] == 0xfe && bytes[1] == 0xff {
-             let (res, _, _) = encoding_rs::UTF_16BE.decode(&bytes[2..]);
-             return Ok(res.into_owned());
+            let (res, _, _) = encoding_rs::UTF_16BE.decode(&bytes[2..]);
+            return FileReadResult {
+                content: res.into_owned(),
+                encoding: "UTF-16BE".to_string(),
+            };
         }
     }
 
-    // No BOM, try UTF-8
-    let (res, _encoding, has_errors) = encoding_rs::UTF_8.decode(&bytes);
+    // No BOM: try UTF-8 first
+    let (res, _, has_errors) = encoding_rs::UTF_8.decode(bytes);
     if !has_errors {
-        return Ok(res.into_owned());
+        return FileReadResult {
+            content: res.into_owned(),
+            encoding: "UTF-8".to_string(),
+        };
     }
 
-    // Try Shift-JIS (Common for Japanese logs)
-    let (res, _encoding, has_errors) = encoding_rs::SHIFT_JIS.decode(&bytes);
+    // Try Shift_JIS (common for Japanese files)
+    let (res, _, has_errors) = encoding_rs::SHIFT_JIS.decode(bytes);
     if !has_errors {
-        return Ok(res.into_owned());
+        return FileReadResult {
+            content: res.into_owned(),
+            encoding: "Shift_JIS".to_string(),
+        };
     }
 
-    // Fallback to lossy UTF-8
-    Ok(String::from_utf8_lossy(&bytes).to_string())
+    // Try EUC-JP
+    let (res, _, has_errors) = encoding_rs::EUC_JP.decode(bytes);
+    if !has_errors {
+        return FileReadResult {
+            content: res.into_owned(),
+            encoding: "EUC-JP".to_string(),
+        };
+    }
+
+    // Try ISO-2022-JP
+    let (res, _, has_errors) = encoding_rs::ISO_2022_JP.decode(bytes);
+    if !has_errors {
+        return FileReadResult {
+            content: res.into_owned(),
+            encoding: "ISO-2022-JP".to_string(),
+        };
+    }
+
+    // Fallback to Windows-1252
+    let (res, _, _) = encoding_rs::WINDOWS_1252.decode(bytes);
+    FileReadResult {
+        content: res.into_owned(),
+        encoding: "Windows-1252".to_string(),
+    }
+}
+
+#[tauri::command]
+fn read_file_content(path: String) -> Result<String, String> {
+    let bytes = fs::read(&path).map_err(|e| e.to_string())?;
+    Ok(decode_with_detected_encoding(&bytes).content)
+}
+
+#[tauri::command]
+fn read_file_with_encoding(path: String) -> Result<FileReadResult, String> {
+    let bytes = fs::read(&path).map_err(|e| e.to_string())?;
+    Ok(decode_with_detected_encoding(&bytes))
+}
+
+#[tauri::command]
+fn save_file_with_encoding(path: String, content: String, encoding: String) -> Result<(), String> {
+    let normalized = encoding.trim().to_uppercase();
+    let out_bytes: Vec<u8> = match normalized.as_str() {
+        "UTF-8 BOM" => {
+            let mut buf = Vec::with_capacity(3 + content.len());
+            buf.extend_from_slice(&[0xef, 0xbb, 0xbf]);
+            buf.extend_from_slice(content.as_bytes());
+            buf
+        }
+        "SHIFT_JIS" | "SHIFT-JIS" | "SJIS" => {
+            let (cow, _, _) = encoding_rs::SHIFT_JIS.encode(&content);
+            cow.into_owned()
+        }
+        "EUC-JP" | "EUC_JP" => {
+            let (cow, _, _) = encoding_rs::EUC_JP.encode(&content);
+            cow.into_owned()
+        }
+        "ISO-2022-JP" => {
+            let (cow, _, _) = encoding_rs::ISO_2022_JP.encode(&content);
+            cow.into_owned()
+        }
+        "WINDOWS-1252" | "WIN-1252" => {
+            let (cow, _, _) = encoding_rs::WINDOWS_1252.encode(&content);
+            cow.into_owned()
+        }
+        "UTF-16LE" => {
+            let mut buf = vec![0xff, 0xfe];
+            for u in content.encode_utf16() {
+                buf.extend_from_slice(&u.to_le_bytes());
+            }
+            buf
+        }
+        "UTF-16BE" => {
+            let mut buf = vec![0xfe, 0xff];
+            for u in content.encode_utf16() {
+                buf.extend_from_slice(&u.to_be_bytes());
+            }
+            buf
+        }
+        _ => content.into_bytes(),
+    };
+    fs::write(path, out_bytes).map_err(|e| e.to_string())
 }
 
 #[tauri::command]
@@ -486,6 +583,8 @@ pub fn run() {
             open_excel_at_sheet,
             open_settings_file,
             read_file_content,
+            read_file_with_encoding,
+            save_file_with_encoding,
             read_file_binary,
             write_file_binary,
             open_file_path,

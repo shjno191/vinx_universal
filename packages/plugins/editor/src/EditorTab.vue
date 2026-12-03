@@ -3,7 +3,7 @@ import { ref, computed, onMounted, onUnmounted, watch, nextTick } from 'vue';
 import * as monaco from 'monaco-editor';
 import { VueMonacoEditor, VueMonacoDiffEditor, loader } from '@guolao/vue-monaco-editor';
 
-// Thống nhất instance Monaco để các ngôn ngữ/theme đã đăng ký có hiệu lực
+// Th?ng nh?t instance Monaco ?? c?c ng?n ng?/theme ?? ??ng k? c? hi?u l?c
 loader.config({ monaco });
 
 import { open } from '@tauri-apps/plugin-dialog';
@@ -22,6 +22,13 @@ import {
   isCsvAligned,
   generateRainbowDecorations
 } from './utils/csv-helper';
+import {
+  SUPPORTED_ENCODINGS,
+  getExcelColumnLabel,
+  parseDelimitedGrid,
+  gridToDelimitedText,
+  convertContentToMarkdown
+} from './utils/excel-markdown-helper';
 import { findJavaDefinitionInText } from './utils/java-definition-helper';
 
 // Sub-components
@@ -49,6 +56,7 @@ import {
   matchShortcut,
   useSettings,
   useFileSystem,
+  useClipboard,
   requestNavigateTab,
   translateInput,
   extractFunctionsFromContent,
@@ -78,7 +86,8 @@ const isTabActive = () => {
 };
 
 const { searchRepoFiles } = useGit();
-const { readFile } = useFileSystem();
+const { readFile, writeFileWithEncoding } = useFileSystem();
+const { copyToClipboard, readFromClipboard } = useClipboard();
 const { saveSettings } = useSettings();
 
 
@@ -693,6 +702,244 @@ const handleFormatCsv = (pane: 'left' | 'right') => {
   }
 };
 
+// --- Footer Cursor, Encoding & Excel / Markdown Modes ---
+const cursorPosition = ref<{ line: number; column: number }>({ line: 1, column: 1 });
+const showEncodingModal = ref(false);
+const selectedEncoding = ref<string>('UTF-8');
+
+const currentFocusedTab = computed<Tab | undefined>(() => {
+  if (focusedPane.value === 'right' && showSplit.value && activeTabRight.value) {
+    return activeTabRight.value;
+  }
+  return activeTabLeft.value;
+});
+
+const getTabByPane = (pane: 'left' | 'right'): Tab | undefined => {
+  return pane === 'left' ? activeTabLeft.value : activeTabRight.value;
+};
+
+const openEncodingModal = () => {
+  const tab = currentFocusedTab.value;
+  if (!tab) return;
+  selectedEncoding.value = tab.encoding || 'UTF-8';
+  showEncodingModal.value = true;
+};
+
+const convertTabEncoding = async () => {
+  const tab = currentFocusedTab.value;
+  if (!tab) {
+    showEncodingModal.value = false;
+    return;
+  }
+
+  const targetEncoding = selectedEncoding.value || 'UTF-8';
+  tab.encoding = targetEncoding;
+  showEncodingModal.value = false;
+
+  if (tab.path && !tab.isDiff) {
+    try {
+      await writeFileWithEncoding(tab.path, tab.content, targetEncoding);
+      tab.isModified = false;
+      showEditorToast(`Converted & saved as ${targetEncoding}`, 'success');
+    } catch (err) {
+      console.error('[EditorTab] Encoding conversion save failed:', err);
+      showEditorToast(`Failed to save as ${targetEncoding}`, 'error');
+    }
+  } else {
+    showEditorToast(`Encoding converted to ${targetEncoding}`, 'success');
+  }
+};
+
+watch(triggerCloseModals, () => {
+  showEncodingModal.value = false;
+});
+
+const getExcelGrid = (tab?: Tab): string[][] => {
+  if (!tab || !tab.content.trim()) return [];
+  return parseDelimitedGrid(tab.content).rows;
+};
+
+const toggleExcelMode = (pane: 'left' | 'right') => {
+  const tab = getTabByPane(pane);
+  if (!tab || tab.isDiff) return;
+  tab.isExcelMode = !tab.isExcelMode;
+  if (tab.isExcelMode) {
+    activeCsvMode.value[pane] = false;
+    if (editors[pane] && csvDecorations[pane].length > 0) {
+      csvDecorations[pane] = editors[pane].deltaDecorations(csvDecorations[pane], []);
+    }
+    showEditorToast('Excel mode enabled (paste from Excel with Ctrl+V)', 'info');
+  } else {
+    showEditorToast('Returned to text editor', 'info');
+  }
+};
+
+const updateExcelCell = (pane: 'left' | 'right', rowIdx: number, colIdx: number, value: string) => {
+  const tab = getTabByPane(pane);
+  if (!tab) return;
+  const parsed = parseDelimitedGrid(tab.content);
+  const rows = parsed.rows.length > 0 ? parsed.rows.map((r) => [...r]) : [['']];
+  while (rows.length <= rowIdx) {
+    rows.push(new Array(rows[0]?.length || 1).fill(''));
+  }
+  const colCount = Math.max(rows[0]?.length || 1, colIdx + 1);
+  for (const r of rows) {
+    while (r.length < colCount) r.push('');
+  }
+  rows[rowIdx][colIdx] = value;
+  tab.content = gridToDelimitedText(rows, parsed.delimiter === ',' ? ',' : '\t');
+  tab.isModified = true;
+};
+
+const applyPastedExcelText = (
+  tab: Tab,
+  pastedText: string,
+  startRow: number = 0,
+  startCol: number = 0,
+  mergeAtCell: boolean = false
+) => {
+  const { rows: pastedRows } = parseDelimitedGrid(pastedText);
+  if (pastedRows.length === 0) return;
+
+  const existing = parseDelimitedGrid(tab.content);
+  if (!mergeAtCell || existing.rows.length === 0) {
+    tab.content = gridToDelimitedText(pastedRows, '\t');
+    tab.isModified = true;
+    return;
+  }
+
+  const targetRows = existing.rows.map((r) => [...r]);
+  const neededRows = startRow + pastedRows.length;
+  const neededCols = Math.max(
+    targetRows[0]?.length || 0,
+    startCol + (pastedRows[0]?.length || 0)
+  );
+
+  while (targetRows.length < neededRows) {
+    targetRows.push(new Array(neededCols).fill(''));
+  }
+  for (const r of targetRows) {
+    while (r.length < neededCols) r.push('');
+  }
+
+  for (let r = 0; r < pastedRows.length; r++) {
+    for (let c = 0; c < pastedRows[r].length; c++) {
+      targetRows[startRow + r][startCol + c] = pastedRows[r][c];
+    }
+  }
+
+  tab.content = gridToDelimitedText(targetRows, '\t');
+  tab.isModified = true;
+};
+
+const handleExcelPaste = (
+  e: ClipboardEvent,
+  pane: 'left' | 'right',
+  startRow: number = 0,
+  startCol: number = 0,
+  isCellInput: boolean = false
+) => {
+  const tab = getTabByPane(pane);
+  if (!tab) return;
+  const pasted = e.clipboardData?.getData('text/plain') || '';
+  if (!pasted) return;
+
+  const isMultiCell = pasted.includes('\t') || /\r?\n/.test(pasted.replace(/\r?\n$/, ''));
+  if (isCellInput && !isMultiCell) {
+    // Allow normal single-cell text paste
+    return;
+  }
+
+  e.preventDefault();
+  e.stopPropagation();
+  applyPastedExcelText(tab, pasted, startRow, startCol, isCellInput);
+  showEditorToast('Pasted Excel table data', 'success');
+};
+
+const pasteClipboardToExcel = async (pane: 'left' | 'right') => {
+  const tab = getTabByPane(pane);
+  if (!tab) return;
+  const text = await readFromClipboard();
+  if (!text || !text.trim()) {
+    showEditorToast('Clipboard is empty', 'warn');
+    return;
+  }
+  applyPastedExcelText(tab, text, 0, 0, false);
+  showEditorToast('Pasted Excel data from clipboard', 'success');
+};
+
+const addExcelRow = (pane: 'left' | 'right') => {
+  const tab = getTabByPane(pane);
+  if (!tab) return;
+  const parsed = parseDelimitedGrid(tab.content);
+  const colCount = parsed.rows[0]?.length || 3;
+  const rows = [...parsed.rows.map((r) => [...r]), new Array(colCount).fill('')];
+  tab.content = gridToDelimitedText(rows, parsed.delimiter === ',' ? ',' : '\t');
+  tab.isModified = true;
+};
+
+const addExcelCol = (pane: 'left' | 'right') => {
+  const tab = getTabByPane(pane);
+  if (!tab) return;
+  const parsed = parseDelimitedGrid(tab.content);
+  const rows = parsed.rows.length > 0 ? parsed.rows.map((r) => [...r, '']) : [['', '', '']];
+  tab.content = gridToDelimitedText(rows, parsed.delimiter === ',' ? ',' : '\t');
+  tab.isModified = true;
+};
+
+const createDefaultExcelTable = (pane: 'left' | 'right') => {
+  const tab = getTabByPane(pane);
+  if (!tab) return;
+  tab.content = gridToDelimitedText(
+    [
+      ['Column A', 'Column B', 'Column C'],
+      ['', '', ''],
+      ['', '', '']
+    ],
+    '\t'
+  );
+  tab.isModified = true;
+};
+
+const copyExcelAsTsv = async (pane: 'left' | 'right') => {
+  const tab = getTabByPane(pane);
+  if (!tab || !tab.content.trim()) return;
+  const { rows } = parseDelimitedGrid(tab.content);
+  const ok = await copyToClipboard(gridToDelimitedText(rows, '\t'));
+  if (ok) {
+    showEditorToast('Copied table for Excel (TSV)', 'success');
+  }
+};
+
+const handleConvertToMarkdown = (pane: 'left' | 'right') => {
+  const tab = getTabByPane(pane);
+  if (!tab || tab.isDiff) return;
+  if (!tab.content.trim()) {
+    showEditorToast('Nothing to convert to Markdown', 'warn');
+    return;
+  }
+
+  const md = convertContentToMarkdown({
+    text: tab.content,
+    isExcelMode: Boolean(tab.isExcelMode),
+    fileName: tab.name,
+    language: tab.language
+  });
+
+  tab.isExcelMode = false;
+  tab.isCsvFormatted = false;
+  tab.rawCsvContent = undefined;
+  activeCsvMode.value[pane] = false;
+  tab.content = md;
+  tab.language = 'markdown';
+  tab.isModified = true;
+
+  if (editors[pane] && csvDecorations[pane].length > 0) {
+    csvDecorations[pane] = editors[pane].deltaDecorations(csvDecorations[pane], []);
+  }
+  showEditorToast('Converted to Markdown (.md)', 'success');
+};
+
 watch(activeTabLeft, (newTab) => {
   if (newTab) {
     const isJava = newTab.language === 'java' || newTab.name.endsWith('.java') || newTab.path?.endsWith('.java');
@@ -801,6 +1048,7 @@ const handleEditorMount = (editor: any, pane: 'left' | 'right') => {
   });
 
   editor.onDidChangeCursorPosition((e: any) => {
+    cursorPosition.value = { line: e.position.lineNumber, column: e.position.column };
     if (isNavigatingCursorHistory || isPreviewingUsage) return;
     const tabId = pane === 'left' ? activeTabIdLeft.value : activeTabIdRight.value;
     const newPos = { tabId, line: e.position.lineNumber, column: e.position.column };
@@ -1088,7 +1336,7 @@ const handleKeyDown = (e: KeyboardEvent) => {
 
   const shortcuts = globalShortcuts.value;
 
-  // Ctrl+Up / Ctrl+Left — Navigate Up (jump to function definition or usages)
+  // Ctrl+Up / Ctrl+Left ? Navigate Up (jump to function definition or usages)
   if (
     matchShortcut(e, shortcuts.jump_function || 'ctrl+arrowup') ||
     matchShortcut(e, 'ctrl+up') ||
@@ -1103,7 +1351,7 @@ const handleKeyDown = (e: KeyboardEvent) => {
     return;
   }
 
-  // Ctrl+Down — Navigate Back (go back to previous cursor position)
+  // Ctrl+Down ? Navigate Back (go back to previous cursor position)
   if (
     matchShortcut(e, shortcuts.nav_back || 'ctrl+arrowdown') ||
     matchShortcut(e, 'ctrl+down')
@@ -1116,7 +1364,7 @@ const handleKeyDown = (e: KeyboardEvent) => {
     return;
   }
 
-  // Ctrl+Right — Navigate Into Function (jump into function call definition)
+  // Ctrl+Right ? Navigate Into Function (jump into function call definition)
   if (matchShortcut(e, shortcuts.nav_into_function || 'ctrl+arrowright') || matchShortcut(e, 'ctrl+right')) {
     const handled = handleNavIntoFunction();
     if (handled) {
@@ -1970,12 +2218,12 @@ const handleContainerDrop = async (e: DragEvent) => {
             <div v-if="showFunctionPalette" class="palette-backdrop" @click.self="showFunctionPalette = false">
                 <div class="palette-container glass-effect">
                     <div class="palette-input-wrapper">
-                        <span class="palette-icon fn-symbol">ƒ</span>
+                        <span class="palette-icon fn-symbol">?</span>
                         <input 
                             ref="functionPaletteInput"
                             v-model="functionPaletteQuery" 
                             class="palette-input" 
-                            placeholder="Tìm kiếm function (@function_name)..." 
+                            placeholder="T?m ki?m function (@function_name)..." 
                             autofocus
                             @keydown="handleFunctionPaletteKeyDown"
                         />
@@ -2000,7 +2248,7 @@ const handleContainerDrop = async (e: DragEvent) => {
                         </div>
                     </div>
                     <div v-else class="palette-empty">
-                      <span>Không tìm thấy function nào</span>
+                      <span>Kh?ng t?m th?y function n?o</span>
                     </div>
                 </div>
             </div>
@@ -2013,7 +2261,7 @@ const handleContainerDrop = async (e: DragEvent) => {
         <div v-if="showUsagesPalette" class="palette-backdrop" @click.self="closeUsagesPalette">
           <div class="palette-container glass-effect">
             <div class="palette-input-wrapper">
-              <span class="palette-icon usages-symbol">⤾</span>
+              <span class="palette-icon usages-symbol">?</span>
               <input 
                 ref="usagesPaletteInput"
                 v-model="usagesPaletteQuery" 
@@ -2043,7 +2291,39 @@ const handleContainerDrop = async (e: DragEvent) => {
               </div>
             </div>
             <div v-else class="palette-empty">
-              <span>Không tìm thấy usage nào</span>
+              <span>Kh?ng t?m th?y usage n?o</span>
+            </div>
+          </div>
+        </div>
+      </transition>
+    </Teleport>
+
+    <!-- Encoding Modal -->
+    <Teleport to="body">
+      <transition name="fade">
+        <div v-if="showEncodingModal" class="palette-backdrop" @click.self="showEncodingModal = false">
+          <div class="encoding-modal glass-effect">
+            <div class="encoding-modal-header">
+              <span>Select File Encoding</span>
+              <button class="encoding-close-btn" @click="showEncodingModal = false">&times;</button>
+            </div>
+            <div class="encoding-modal-sub">
+              Current: <strong>{{ currentFocusedTab?.encoding || 'UTF-8' }}</strong>
+            </div>
+            <div class="encoding-options-list">
+              <label
+                v-for="enc in SUPPORTED_ENCODINGS"
+                :key="enc"
+                class="encoding-option-item"
+                :class="{ selected: selectedEncoding === enc }"
+              >
+                <input type="radio" v-model="selectedEncoding" :value="enc" />
+                <span>{{ enc }}</span>
+              </label>
+            </div>
+            <div class="encoding-modal-actions">
+              <button class="enc-btn secondary" @click="showEncodingModal = false">Cancel</button>
+              <button class="enc-btn primary" @click="convertTabEncoding">Convert</button>
             </div>
           </div>
         </div>
@@ -2055,9 +2335,9 @@ const handleContainerDrop = async (e: DragEvent) => {
       <transition name="toast-fade">
         <div v-if="editorToast" class="editor-toast glass" :class="[editorToast.type, { 'win95-toast': props.theme === '95' }]">
           <span class="toast-icon">
-            <span v-if="editorToast.type === 'error' || editorToast.type === 'warn'">⚠️</span>
-            <span v-else-if="editorToast.type === 'success'">✅</span>
-            <span v-else>ℹ️</span>
+            <span v-if="editorToast.type === 'error' || editorToast.type === 'warn'">??</span>
+            <span v-else-if="editorToast.type === 'success'">?</span>
+            <span v-else>??</span>
           </span>
           <span class="toast-message">{{ editorToast.message }}</span>
         </div>
@@ -2092,6 +2372,21 @@ const handleContainerDrop = async (e: DragEvent) => {
               <button class="action-btn" @click="handleFormat('left')" :title="`Format (${globalShortcuts.format_code || 'Ctrl+Alt+F'})`">
                 <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><line x1="21" y1="6" x2="3" y2="6"></line><line x1="21" y1="12" x2="3" y2="12"></line><line x1="21" y1="18" x2="3" y2="18"></line></svg>
               </button>
+              <button
+                class="action-btn excel-btn"
+                :class="{ active: activeTabLeft?.isExcelMode }"
+                @click="toggleExcelMode('left')"
+                title="Excel Mode (Smart Excel Paste & Table View)"
+              >
+                <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="18" height="18" rx="2"/><path d="M3 9h18"/><path d="M9 3v18"/><path d="M13 13l4 5"/><path d="M17 13l-4 5"/></svg>
+              </button>
+              <button
+                class="action-btn md-btn"
+                @click="handleConvertToMarkdown('left')"
+                title="Convert Excel / Text to Markdown (.md)"
+              >
+                <span class="md-badge">MD</span>
+              </button>
               <button class="action-btn csv-btn" :class="{ active: activeCsvMode.left, disabled: isLeftJava }" :disabled="isLeftJava" @click="handleFormatCsv('left')" :title="isLeftJava ? 'CSV formatting disabled for Java files' : 'Format CSV (Rainbow Columns & Align)'">
                 <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="18" height="18" rx="2"/><path d="M9 3v18"/><path d="M15 3v18"/><path d="M3 9h18"/><path d="M3 15h18"/></svg>
               </button>
@@ -2113,6 +2408,59 @@ const handleContainerDrop = async (e: DragEvent) => {
                 :options="editorOptions"
                 class="monaco-instance" 
               />
+            </div>
+          </template>
+          <template v-else-if="activeTabLeft?.isExcelMode">
+            <div class="excel-mode-view" tabindex="0" @paste="handleExcelPaste($event, 'left')">
+              <div class="excel-toolbar">
+                <div class="excel-toolbar-left">
+                  <span class="excel-mode-pill">EXCEL MODE</span>
+                  <span class="excel-stats" v-if="getExcelGrid(activeTabLeft).length > 0">
+                    {{ getExcelGrid(activeTabLeft).length }} rows &times; {{ getExcelGrid(activeTabLeft)[0]?.length || 0 }} cols
+                  </span>
+                </div>
+                <div class="excel-toolbar-actions">
+                  <button class="excel-tool-btn" @click="pasteClipboardToExcel('left')" title="Paste Excel data from clipboard">Paste Excel</button>
+                  <button class="excel-tool-btn" @click="addExcelRow('left')">+ Row</button>
+                  <button class="excel-tool-btn" @click="addExcelCol('left')">+ Col</button>
+                  <button class="excel-tool-btn" @click="copyExcelAsTsv('left')" title="Copy table as TSV for Excel">Copy TSV</button>
+                  <button class="excel-tool-btn accent" @click="handleConvertToMarkdown('left')" title="Convert table to Markdown">To .MD</button>
+                  <button class="excel-tool-btn" @click="toggleExcelMode('left')">Text View</button>
+                </div>
+              </div>
+              <div v-if="getExcelGrid(activeTabLeft).length === 0" class="excel-empty-state" @click="pasteClipboardToExcel('left')">
+                <div class="excel-empty-card">
+                  <div class="excel-empty-title">Paste from Excel (Ctrl + V)</div>
+                  <div class="excel-empty-sub">Copy cells in Excel and paste here, or click to paste from clipboard</div>
+                  <button class="excel-tool-btn" @click.stop="createDefaultExcelTable('left')">Create Empty Table</button>
+                </div>
+              </div>
+              <div v-else class="excel-table-scroll">
+                <table class="excel-table">
+                  <thead>
+                    <tr>
+                      <th class="excel-corner-cell">#</th>
+                      <th v-for="(_col, cIdx) in getExcelGrid(activeTabLeft)[0]" :key="'col-' + cIdx" class="excel-col-header">
+                        {{ getExcelColumnLabel(cIdx) }}
+                      </th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    <tr v-for="(row, rIdx) in getExcelGrid(activeTabLeft)" :key="'row-' + rIdx" :class="{ 'is-header-row': rIdx === 0 }">
+                      <td class="excel-row-header">{{ rIdx + 1 }}</td>
+                      <td v-for="(cell, cIdx) in row" :key="'cell-' + rIdx + '-' + cIdx" class="excel-cell">
+                        <input
+                          type="text"
+                          class="excel-cell-input"
+                          :value="cell"
+                          @input="updateExcelCell('left', rIdx, cIdx, ($event.target as HTMLInputElement).value)"
+                          @paste="handleExcelPaste($event, 'left', rIdx, cIdx, true)"
+                        />
+                      </td>
+                    </tr>
+                  </tbody>
+                </table>
+              </div>
             </div>
           </template>
           <template v-else-if="activeTabLeft">
@@ -2148,6 +2496,21 @@ const handleContainerDrop = async (e: DragEvent) => {
               <button class="action-btn" @click="handleFormat('right')" :title="`Format (${globalShortcuts.format_code || 'Ctrl+Alt+F'})`">
                 <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><line x1="21" y1="6" x2="3" y2="6"></line><line x1="21" y1="12" x2="3" y2="12"></line><line x1="21" y1="18" x2="3" y2="18"></line></svg>
               </button>
+              <button
+                class="action-btn excel-btn"
+                :class="{ active: activeTabRight?.isExcelMode }"
+                @click="toggleExcelMode('right')"
+                title="Excel Mode (Smart Excel Paste & Table View)"
+              >
+                <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="18" height="18" rx="2"/><path d="M3 9h18"/><path d="M9 3v18"/><path d="M13 13l4 5"/><path d="M17 13l-4 5"/></svg>
+              </button>
+              <button
+                class="action-btn md-btn"
+                @click="handleConvertToMarkdown('right')"
+                title="Convert Excel / Text to Markdown (.md)"
+              >
+                <span class="md-badge">MD</span>
+              </button>
               <button class="action-btn csv-btn" :class="{ active: activeCsvMode.right, disabled: isRightJava }" :disabled="isRightJava" @click="handleFormatCsv('right')" :title="isRightJava ? 'CSV formatting disabled for Java files' : 'Format CSV (Rainbow Columns & Align)'">
                 <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="18" height="18" rx="2"/><path d="M9 3v18"/><path d="M15 3v18"/><path d="M3 9h18"/><path d="M3 15h18"/></svg>
               </button>
@@ -2171,6 +2534,59 @@ const handleContainerDrop = async (e: DragEvent) => {
               />
             </div>
           </template>
+          <template v-else-if="activeTabRight?.isExcelMode">
+            <div class="excel-mode-view" tabindex="0" @paste="handleExcelPaste($event, 'right')">
+              <div class="excel-toolbar">
+                <div class="excel-toolbar-left">
+                  <span class="excel-mode-pill">EXCEL MODE</span>
+                  <span class="excel-stats" v-if="getExcelGrid(activeTabRight).length > 0">
+                    {{ getExcelGrid(activeTabRight).length }} rows &times; {{ getExcelGrid(activeTabRight)[0]?.length || 0 }} cols
+                  </span>
+                </div>
+                <div class="excel-toolbar-actions">
+                  <button class="excel-tool-btn" @click="pasteClipboardToExcel('right')" title="Paste Excel data from clipboard">Paste Excel</button>
+                  <button class="excel-tool-btn" @click="addExcelRow('right')">+ Row</button>
+                  <button class="excel-tool-btn" @click="addExcelCol('right')">+ Col</button>
+                  <button class="excel-tool-btn" @click="copyExcelAsTsv('right')" title="Copy table as TSV for Excel">Copy TSV</button>
+                  <button class="excel-tool-btn accent" @click="handleConvertToMarkdown('right')" title="Convert table to Markdown">To .MD</button>
+                  <button class="excel-tool-btn" @click="toggleExcelMode('right')">Text View</button>
+                </div>
+              </div>
+              <div v-if="getExcelGrid(activeTabRight).length === 0" class="excel-empty-state" @click="pasteClipboardToExcel('right')">
+                <div class="excel-empty-card">
+                  <div class="excel-empty-title">Paste from Excel (Ctrl + V)</div>
+                  <div class="excel-empty-sub">Copy cells in Excel and paste here, or click to paste from clipboard</div>
+                  <button class="excel-tool-btn" @click.stop="createDefaultExcelTable('right')">Create Empty Table</button>
+                </div>
+              </div>
+              <div v-else class="excel-table-scroll">
+                <table class="excel-table">
+                  <thead>
+                    <tr>
+                      <th class="excel-corner-cell">#</th>
+                      <th v-for="(_col, cIdx) in getExcelGrid(activeTabRight)[0]" :key="'rcol-' + cIdx" class="excel-col-header">
+                        {{ getExcelColumnLabel(cIdx) }}
+                      </th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    <tr v-for="(row, rIdx) in getExcelGrid(activeTabRight)" :key="'rrow-' + rIdx" :class="{ 'is-header-row': rIdx === 0 }">
+                      <td class="excel-row-header">{{ rIdx + 1 }}</td>
+                      <td v-for="(cell, cIdx) in row" :key="'rcell-' + rIdx + '-' + cIdx" class="excel-cell">
+                        <input
+                          type="text"
+                          class="excel-cell-input"
+                          :value="cell"
+                          @input="updateExcelCell('right', rIdx, cIdx, ($event.target as HTMLInputElement).value)"
+                          @paste="handleExcelPaste($event, 'right', rIdx, cIdx, true)"
+                        />
+                      </td>
+                    </tr>
+                  </tbody>
+                </table>
+              </div>
+            </div>
+          </template>
           <template v-else-if="activeTabRight">
             <VueMonacoEditor 
               v-model:value="activeTabRight.content" 
@@ -2183,6 +2599,31 @@ const handleContainerDrop = async (e: DragEvent) => {
           </template>
         </div>
       </div>
+
+      <!-- Editor Status Footer -->
+      <footer class="editor-footer" v-if="currentFocusedTab">
+        <div class="editor-footer-left">
+          <span class="footer-file-path" :title="currentFocusedTab.path || currentFocusedTab.name">
+            {{ currentFocusedTab.path || currentFocusedTab.name }}
+          </span>
+        </div>
+        <div class="editor-footer-right">
+          <span class="footer-meta-item" v-if="!currentFocusedTab.isExcelMode && !currentFocusedTab.isDiff">
+            Ln {{ cursorPosition.line }}, Col {{ cursorPosition.column }}
+          </span>
+          <span class="footer-meta-item">
+            {{ currentFocusedTab.isExcelMode ? 'EXCEL' : currentFocusedTab.language.toUpperCase() }}
+          </span>
+          <button
+            type="button"
+            class="footer-encoding-btn"
+            @click="openEncodingModal"
+            title="Click to convert file encoding"
+          >
+            {{ currentFocusedTab.encoding || 'UTF-8' }}
+          </button>
+        </div>
+      </footer>
     </div>
   </div>
 </template>
@@ -2332,6 +2773,164 @@ const handleContainerDrop = async (e: DragEvent) => {
 .usages-symbol { font-size: 1.2rem; color: var(--accent-color); font-weight: bold; }
 .usage-badge { background: var(--accent-color); color: white; font-size: 0.65rem; font-weight: 800; padding: 2px 6px; border-radius: 4px; font-family: monospace; flex-shrink: 0; }
 .usage-name { font-family: monospace; font-size: 0.8rem; }
+
+/* Excel & MD Buttons */
+.excel-btn.active { color: #10b981 !important; opacity: 1 !important; }
+.md-badge { font-size: 0.62rem; font-weight: 900; letter-spacing: 0.03em; padding: 1px 4px; border-radius: 4px; border: 1px solid currentColor; line-height: 1.1; }
+
+/* Editor Status Footer */
+.editor-footer {
+  height: 26px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 0 12px;
+  border-top: var(--border-style);
+  background: rgba(0, 0, 0, 0.14);
+  font-size: 0.68rem;
+  color: var(--text-color);
+  flex-shrink: 0;
+  gap: 12px;
+}
+.editor-footer-left { display: flex; align-items: center; min-width: 0; flex: 1; }
+.footer-file-path { opacity: 0.65; font-family: Consolas, monospace; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.editor-footer-right { display: flex; align-items: center; gap: 14px; flex-shrink: 0; }
+.footer-meta-item { opacity: 0.65; font-weight: 600; }
+.footer-encoding-btn {
+  background: rgba(99, 102, 241, 0.14);
+  border: 1px solid rgba(99, 102, 241, 0.35);
+  color: var(--accent-color);
+  font-size: 0.66rem;
+  font-weight: 800;
+  padding: 1px 8px;
+  border-radius: 4px;
+  cursor: pointer;
+  transition: all 0.15s;
+}
+.footer-encoding-btn:hover { background: var(--accent-color); color: #ffffff; }
+
+/* Encoding Modal */
+.encoding-modal {
+  width: 360px;
+  max-width: 92%;
+  background: var(--container-bg);
+  border: 1px solid var(--accent-color);
+  border-radius: 12px;
+  padding: 16px;
+  box-shadow: 0 14px 40px rgba(0, 0, 0, 0.55);
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+.encoding-modal-header {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  font-size: 0.9rem;
+  font-weight: 800;
+  color: var(--text-color);
+}
+.encoding-close-btn { background: transparent; border: none; color: var(--text-color); font-size: 1.2rem; cursor: pointer; opacity: 0.6; }
+.encoding-close-btn:hover { opacity: 1; }
+.encoding-modal-sub { font-size: 0.75rem; opacity: 0.75; color: var(--text-color); }
+.encoding-options-list { display: grid; grid-template-columns: 1fr 1fr; gap: 6px; }
+.encoding-option-item {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 7px 10px;
+  border-radius: 7px;
+  border: 1px solid rgba(128, 128, 128, 0.2);
+  font-size: 0.75rem;
+  font-weight: 600;
+  color: var(--text-color);
+  cursor: pointer;
+  transition: all 0.15s;
+}
+.encoding-option-item:hover { background: rgba(99, 102, 241, 0.08); }
+.encoding-option-item.selected { border-color: var(--accent-color); background: rgba(99, 102, 241, 0.15); color: var(--accent-color); }
+.encoding-modal-actions { display: flex; justify-content: flex-end; gap: 8px; margin-top: 4px; }
+.enc-btn { padding: 6px 14px; border-radius: 7px; font-size: 0.75rem; font-weight: 700; cursor: pointer; border: 1px solid transparent; }
+.enc-btn.secondary { background: rgba(128, 128, 128, 0.12); color: var(--text-color); border-color: rgba(128, 128, 128, 0.25); }
+.enc-btn.primary { background: var(--accent-color); color: #ffffff; }
+
+/* Excel Mode View */
+.excel-mode-view { flex: 1; display: flex; flex-direction: column; overflow: hidden; outline: none; background: var(--container-bg); }
+.excel-toolbar {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  padding: 6px 12px;
+  border-bottom: var(--border-style);
+  background: rgba(16, 185, 129, 0.06);
+  gap: 8px;
+  flex-shrink: 0;
+}
+.excel-toolbar-left { display: flex; align-items: center; gap: 10px; }
+.excel-mode-pill { font-size: 0.65rem; font-weight: 900; letter-spacing: 0.06em; color: #10b981; background: rgba(16, 185, 129, 0.15); border: 1px solid rgba(16, 185, 129, 0.35); padding: 2px 8px; border-radius: 5px; }
+.excel-stats { font-size: 0.7rem; opacity: 0.65; font-weight: 600; }
+.excel-toolbar-actions { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+.excel-tool-btn {
+  background: rgba(128, 128, 128, 0.1);
+  border: 1px solid rgba(128, 128, 128, 0.22);
+  color: var(--text-color);
+  font-size: 0.7rem;
+  font-weight: 700;
+  padding: 3px 9px;
+  border-radius: 6px;
+  cursor: pointer;
+  transition: all 0.15s;
+}
+.excel-tool-btn:hover { background: rgba(128, 128, 128, 0.2); }
+.excel-tool-btn.accent { background: var(--accent-color); color: #ffffff; border-color: var(--accent-color); }
+
+.excel-empty-state { flex: 1; display: flex; align-items: center; justify-content: center; padding: 24px; cursor: pointer; }
+.excel-empty-card {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 8px;
+  padding: 32px 44px;
+  border: 2px dashed rgba(16, 185, 129, 0.35);
+  border-radius: 12px;
+  text-align: center;
+}
+.excel-empty-title { font-size: 0.9rem; font-weight: 800; color: #10b981; }
+.excel-empty-sub { font-size: 0.75rem; opacity: 0.65; margin-bottom: 4px; }
+
+.excel-table-scroll { flex: 1; overflow: auto; }
+.excel-table { border-collapse: collapse; width: max-content; min-width: 100%; font-family: Consolas, monospace; font-size: 12.5px; }
+.excel-corner-cell,
+.excel-col-header,
+.excel-row-header {
+  background: rgba(128, 128, 128, 0.1);
+  border: 1px solid rgba(128, 128, 128, 0.22);
+  color: var(--text-color);
+  opacity: 0.7;
+  font-size: 11px;
+  font-weight: 700;
+  text-align: center;
+  user-select: none;
+  padding: 4px 8px;
+}
+.excel-corner-cell,
+.excel-row-header { width: 38px; min-width: 38px; }
+.excel-table thead th { position: sticky; top: 0; z-index: 2; background: var(--container-bg); }
+.excel-table tr.is-header-row .excel-cell-input { font-weight: 800; background: rgba(99, 102, 241, 0.08); }
+.excel-cell { border: 1px solid rgba(128, 128, 128, 0.2); padding: 0; min-width: 120px; }
+.excel-cell-input {
+  width: 100%;
+  min-width: 120px;
+  box-sizing: border-box;
+  border: none;
+  outline: none;
+  background: transparent;
+  color: var(--text-color);
+  font-family: inherit;
+  font-size: inherit;
+  padding: 5px 8px;
+}
+.excel-cell-input:focus { background: rgba(99, 102, 241, 0.14); box-shadow: inset 0 0 0 1px var(--accent-color); }
 </style>
 
 <style>

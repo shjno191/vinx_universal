@@ -22,11 +22,35 @@ describe('SQLHelperTab - SQL Editor Helper (Non-Blocking Native Editor)', () => 
 
     expect(res.isFormatted).toBe(true);
     expect(res.rawBeforeFormat).toBe(raw);
-    expect(res.text).toContain('SELECT\n');
-    expect(res.text).toContain('\nFROM\n\tm_users u');
-    expect(res.text).toContain('\n\tINNER JOIN t_orders o');
+    expect(res.text).toContain('SELECT\n    u.id\n    , u.name');
+    expect(res.text).toContain('\nFROM\n    m_users u');
+    expect(res.text).toContain('\n    INNER JOIN t_orders o');
     expect(res.text).toContain('\nWHERE\n');
     expect(res.text).toContain('\nORDER BY\n');
+  });
+
+  it('formats CONCAT inline, leading commas, 4-space indent, and BETWEEN ... AND ... on one line', () => {
+    const raw =
+      'SELECT CONCAT(RSK.USER_KAIKEI_YR, RSK.USER_KAIKEI_MN) USER_KAIKEI_YM, RSK.START_DT, RSK.END_DT FROM R_SHIME_KAIKEI RSK WHERE RSK.COMP_CD = ? AND ? BETWEEN RSK.START_DT AND RSK.END_DT';
+    const res = formatSqlInEditor({
+      text: raw,
+      rawBeforeFormat: null,
+      isFormatted: false,
+    });
+
+    expect(res.text).toBe(
+      [
+        'SELECT',
+        '    CONCAT(RSK.USER_KAIKEI_YR, RSK.USER_KAIKEI_MN) USER_KAIKEI_YM',
+        '    , RSK.START_DT',
+        '    , RSK.END_DT',
+        'FROM',
+        '    R_SHIME_KAIKEI RSK',
+        'WHERE',
+        '    RSK.COMP_CD = ?',
+        '    AND ? BETWEEN RSK.START_DT AND RSK.END_DT',
+      ].join('\n')
+    );
   });
 
   it('should clean and format Java StringBuilder SQL snippets', () => {
@@ -139,7 +163,7 @@ describe('EditorTab - Format CSV Toggle (Raw Restore)', () => {
   });
 
   it('should detect aligned state even for single-line CSV and revert to raw on second click', () => {
-    const rawSingleLine = '0,QA0001,ãƒ†ã‚¹ãƒˆå¤ªéƒŽ,20261001';
+    const rawSingleLine = '0,QA0001,ƒeƒXƒg‘¾˜Y,20261001';
     const delimiter = detectDelimiter(rawSingleLine);
 
     expect(isCsvAligned(rawSingleLine, delimiter)).toBe(false);

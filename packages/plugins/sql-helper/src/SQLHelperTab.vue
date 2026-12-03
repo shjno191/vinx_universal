@@ -32,6 +32,11 @@ const {
 
 const logDisplayRef = ref<HTMLElement | null>(null);
 
+const resetAll = () => {
+  clearLog();
+  clearAllExtractions();
+};
+
 const copyResult = (text: string) => navigator.clipboard.writeText(text);
 
 const handleLogClick = (e: MouseEvent) => {
@@ -217,15 +222,20 @@ onMounted(() => {
             <span v-html="Icons.Folder" class="btn-icon"></span>
             Open Log
           </button>
-          <span v-if="logPath" class="file-path-display" :title="logPath">{{ logPath.split(/[\\/]/).pop() }}</span>
+          <span v-if="logPath" class="file-path-display" :title="logPath">{{ logPath }}</span>
         </div>
       </div>
 
       <!-- Right Actions for Log Sub-tab -->
       <div v-if="activeSubTab === 'log'" class="action-group">
-        <button v-if="extractions.length > 0" @click="clearAllExtractions" class="theme-button clear-all-btn">
+        <button
+          v-if="logContent || logPath || extractions.length > 0"
+          @click="resetAll"
+          class="theme-button clear-all-btn"
+          title="Clear all log and extracted SQL"
+        >
           <span v-html="Icons.Trash" class="btn-icon"></span>
-          Clear All ({{ extractions.length }})
+          Reset All
         </button>
       </div>
 
@@ -260,11 +270,16 @@ onMounted(() => {
             <button @click="pasteFromClipboard" class="mini-icon-btn" title="Paste from Clipboard (Ctrl+V)">
               <span v-html="Icons.Copy"></span>
             </button>
+            <button
+              @click="loadFromFile"
+              :disabled="!logPath"
+              class="mini-icon-btn refresh-btn"
+              :title="logPath ? 'Reload File' : 'Open a log file to enable refresh'"
+            >
+              <span v-html="Icons.Refresh"></span>
+            </button>
             <button @click="clearLog" class="mini-icon-btn" title="Clear Log">
               <span v-html="Icons.Trash"></span>
-            </button>
-            <button v-if="logPath" @click="loadFromFile" class="mini-icon-btn refresh-btn" title="Reload File">
-              <span v-html="Icons.Refresh"></span>
             </button>
           </div>
         </div>
@@ -282,26 +297,37 @@ onMounted(() => {
 
           <div v-else class="empty-log-overlay" @click="pasteFromClipboard">
             <div class="empty-log-box">
-              <span class="empty-log-icon">📋</span>
+              <span class="empty-log-icon">?</span>
               <span class="empty-log-title">Paste your log here (Ctrl+V) or click Open Log</span>
               <span class="empty-log-sub">IDs will be formatted as clickable links to extract SQL</span>
             </div>
           </div>
           
           <div v-if="isLogTooLarge" class="log-warning-overlay">
-            ⚠️ Large log loaded (>200KB). Showing raw text for performance.
+            ?? Large log loaded (>200KB). Showing raw text for performance.
           </div>
         </div>
       </div>
 
       <div class="extraction-pane">
         <div class="pane-header glass-header">
-          <span class="pane-title">SQL EXTRACTIONS</span>
-          <span v-if="extractions.length > 0" class="extraction-count">{{ extractions.length }}</span>
+          <div class="header-left">
+            <span class="pane-title">SQL EXTRACTIONS</span>
+            <span v-if="extractions.length > 0" class="extraction-count">{{ extractions.length }}</span>
+          </div>
+          <button
+            v-if="extractions.length > 0"
+            @click="clearAllExtractions"
+            class="mini-clear-all-btn"
+            title="Clear all extracted SQL"
+          >
+            <span v-html="Icons.Trash" class="btn-icon"></span>
+            Clear All ({{ extractions.length }})
+          </button>
         </div>
         <div class="extraction-list">
           <div v-if="extractions.length === 0" class="empty-extractions">
-            <div class="empty-icon">⚡</div>
+            <div class="empty-icon">?</div>
             <div class="empty-title">No SQL Extracted Yet</div>
             <div class="empty-desc">Click any highlighted ID link in the log to extract and format its SQL query.</div>
           </div>
@@ -309,7 +335,7 @@ onMounted(() => {
           <div v-for="(ext, i) in extractions" :key="i" class="extraction-unit glass">
             <div class="unit-header">
               <div class="extraction-id-badge">
-                <span class="badge-bolt">⚡</span>
+                <span class="badge-bolt">?</span>
                 <span class="badge-text" :title="ext.searchId">{{ ext.searchId }}</span>
               </div>
               <div class="unit-actions">
@@ -444,8 +470,8 @@ onMounted(() => {
   height: 14px;
 }
 
-.file-picker-group { display: flex; align-items: center; gap: 12px; }
-.file-path-display { font-size: 0.75rem; opacity: 0.6; font-weight: 700; max-width: 250px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.file-picker-group { display: flex; align-items: center; gap: 10px; min-width: 0; }
+.file-path-display { font-size: 0.72rem; opacity: 0.75; font-weight: 600; font-family: 'Consolas', monospace; max-width: 420px; padding: 4px 10px; border-radius: 7px; background: rgba(128, 128, 128, 0.08); border: 1px solid rgba(128, 128, 128, 0.14); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .action-group { display: flex; align-items: center; gap: 8px; }
 
 .btn-icon { margin-right: 6px; display: inline-flex; align-items: center; }
@@ -599,7 +625,10 @@ onMounted(() => {
 
 .header-actions { display: flex; align-items: center; gap: 8px; }
 .mini-icon-btn { background: rgba(128, 128, 128, 0.1); border: 1px solid rgba(128, 128, 128, 0.15); cursor: pointer; color: var(--text-color); padding: 6px; border-radius: 8px; transition: all 0.2s; display: flex; align-items: center; justify-content: center; opacity: 0.7; }
-.mini-icon-btn:hover { background: rgba(128, 128, 128, 0.2); opacity: 1; transform: translateY(-1px); }
+.mini-icon-btn:hover:not(:disabled) { background: rgba(128, 128, 128, 0.2); opacity: 1; transform: translateY(-1px); }
+.mini-icon-btn:disabled { opacity: 0.25; cursor: not-allowed; }
+.mini-clear-all-btn { background: rgba(244, 63, 94, 0.08); border: 1px solid rgba(244, 63, 94, 0.3); color: #f43f5e; padding: 4px 10px; border-radius: 7px; cursor: pointer; font-size: 0.7rem; font-weight: 800; display: inline-flex; align-items: center; transition: all 0.2s; }
+.mini-clear-all-btn:hover { background: rgba(244, 63, 94, 0.16); transform: translateY(-1px); }
 
 .log-pane-content { flex: 1; position: relative; display: flex; flex-direction: column; overflow: hidden; }
 

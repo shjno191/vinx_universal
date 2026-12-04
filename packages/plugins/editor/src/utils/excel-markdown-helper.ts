@@ -110,10 +110,37 @@ export function parseDelimitedGrid(
     customDelimiter ??
     (text.includes('\t') ? '\t' : detectDelimiter(text));
 
-  const rawRows = parseRecordsWithQuotes(text, delimiter);
-  const maxCols = rawRows.reduce((max, r) => Math.max(max, r.length), 0);
+  let rawRows = parseRecordsWithQuotes(text, delimiter);
 
-  const rows = rawRows.map((row) => {
+  // Clean Markdown pipe-table border columns (`| a | b |`) and separator rows (`| --- | --- |`)
+  if (delimiter === '|' && rawRows.length > 0) {
+    const nonEmptyRows = rawRows.filter((r) => r.some((c) => c !== ''));
+    const allHaveLeadingEmpty = nonEmptyRows.length > 0 && nonEmptyRows.every((r) => r[0] === '');
+    const allHaveTrailingEmpty =
+      nonEmptyRows.length > 0 && nonEmptyRows.every((r) => r.length > 1 && r[r.length - 1] === '');
+
+    if (allHaveLeadingEmpty || allHaveTrailingEmpty) {
+      rawRows = rawRows.map((r) => {
+        const start = allHaveLeadingEmpty && r.length > 0 && r[0] === '' ? 1 : 0;
+        const end =
+          allHaveTrailingEmpty && r.length - start > 0 && r[r.length - 1] === ''
+            ? r.length - 1
+            : r.length;
+        return r.slice(start, end);
+      });
+    }
+
+    rawRows = rawRows.filter((r) => {
+      const hasContent = r.some((c) => c !== '');
+      if (!hasContent) return false;
+      const isMdSeparator = r.every((c) => c === '' || /^:?-{2,}:?$/.test(c));
+      return !isMdSeparator;
+    });
+  }
+
+  let maxCols = rawRows.reduce((max, r) => Math.max(max, r.length), 0);
+
+  let rows = rawRows.map((row) => {
     const padded = [...row];
     while (padded.length < maxCols) {
       padded.push('');
@@ -121,7 +148,78 @@ export function parseDelimitedGrid(
     return padded;
   });
 
+  // Shift off leading all-empty columns when data exists (prevents data starting at Column B)
+  const hasAnyData = rows.some((r) => r.some((c) => c !== ''));
+  if (hasAnyData && maxCols > 1) {
+    while (maxCols > 1 && rows.every((r) => r[0] === '')) {
+      rows = rows.map((r) => r.slice(1));
+      maxCols--;
+    }
+  }
+
   return { rows, delimiter };
+}
+
+/**
+ * Extracts specific columns by 0-based index and serializes them as Excel-compatible TSV.
+ */
+export function extractColumnsAsTsv(rows: string[][], colIndices: number[]): string {
+  if (rows.length === 0 || colIndices.length === 0) return '';
+  const maxCols = rows.reduce((max, r) => Math.max(max, r.length), 0);
+  const sortedCols = Array.from(new Set(colIndices))
+    .filter((c) => c >= 0 && c < maxCols)
+    .sort((a, b) => a - b);
+
+  if (sortedCols.length === 0) return '';
+  const projected = rows.map((row) => sortedCols.map((c) => row[c] ?? ''));
+  return gridToDelimitedText(projected, '\t');
+}
+
+/**
+ * Extracts a rectangular cell range (inclusive, in any drag direction) as Excel-compatible TSV.
+ */
+export function extractCellRangeAsTsv(
+  rows: string[][],
+  startRow: number,
+  startCol: number,
+  endRow: number,
+  endCol: number
+): string {
+  if (rows.length === 0) return '';
+  const rMin = Math.max(0, Math.min(startRow, endRow));
+  const rMax = Math.min(rows.length - 1, Math.max(startRow, endRow));
+  const maxCols = rows.reduce((max, r) => Math.max(max, r.length), 0);
+  const cMin = Math.max(0, Math.min(startCol, endCol));
+  const cMax = Math.min(maxCols - 1, Math.max(startCol, endCol));
+
+  if (rMax < rMin || cMax < cMin) return '';
+  const slice: string[][] = [];
+  for (let r = rMin; r <= rMax; r++) {
+    const rowSlice: string[] = [];
+    for (let c = cMin; c <= cMax; c++) {
+      rowSlice.push(rows[r]?.[c] ?? '');
+    }
+    slice.push(rowSlice);
+  }
+  return gridToDelimitedText(slice, '\t');
+}
+
+/**
+ * Deletes the specified 0-based rows from a 2D grid.
+ */
+export function deleteGridRows(rows: string[][], rowIndices: number[]): string[][] {
+  const removeSet = new Set(rowIndices);
+  return rows.filter((_row, idx) => !removeSet.has(idx));
+}
+
+/**
+ * Deletes the specified 0-based columns from a 2D grid.
+ */
+export function deleteGridColumns(rows: string[][], colIndices: number[]): string[][] {
+  const removeSet = new Set(colIndices);
+  return rows
+    .map((row) => row.filter((_cell, idx) => !removeSet.has(idx)))
+    .filter((row) => row.length > 0);
 }
 
 /**

@@ -3,6 +3,10 @@ import {
   getExcelColumnLabel,
   parseDelimitedGrid,
   gridToDelimitedText,
+  extractColumnsAsTsv,
+  extractCellRangeAsTsv,
+  deleteGridRows,
+  deleteGridColumns,
   isTabularText,
   gridToMarkdownTable,
   convertContentToMarkdown,
@@ -61,5 +65,41 @@ describe('Editor Excel Mode & Markdown Conversion', () => {
       ['V1', 'V2'],
     ]);
     expect(gridMd).toBe('| Col1 | Col2 |\n| ---- | ---- |\n| V1   | V2   |');
+  });
+
+  it('starts data at Column A for Markdown pipe tables and leading-tab text, and extracts selected columns as TSV', () => {
+    const mdTable = '| Code | Name | Price |\n| ---- | ---- | ----- |\n| A01  | Book | 100   |\n| B02  | Pen  | 20    |';
+    const parsedMd = parseDelimitedGrid(mdTable);
+    expect(parsedMd.rows).toEqual([
+      ['Code', 'Name', 'Price'],
+      ['A01', 'Book', '100'],
+      ['B02', 'Pen', '20'],
+    ]);
+
+    const leadingTabTsv = '\tColA\tColB\n\t1\t2';
+    const parsedTab = parseDelimitedGrid(leadingTabTsv);
+    expect(parsedTab.rows).toEqual([
+      ['ColA', 'ColB'],
+      ['1', '2'],
+    ]);
+
+    // Single column copy for Excel
+    expect(extractColumnsAsTsv(parsedMd.rows, [1])).toBe('Name\nBook\nPen');
+    // Multi-column copy (unsorted input order -> sorted ascending)
+    expect(extractColumnsAsTsv(parsedMd.rows, [2, 0])).toBe('Code\tPrice\nA01\t100\nB02\t20');
+
+    // Rectangular cell range extraction (works in reverse drag direction too)
+    expect(extractCellRangeAsTsv(parsedMd.rows, 2, 2, 1, 1)).toBe('Book\t100\nPen\t20');
+
+    // Delete rows & columns
+    expect(deleteGridRows(parsedMd.rows, [1])).toEqual([
+      ['Code', 'Name', 'Price'],
+      ['B02', 'Pen', '20'],
+    ]);
+    expect(deleteGridColumns(parsedMd.rows, [1])).toEqual([
+      ['Code', 'Price'],
+      ['A01', '100'],
+      ['B02', '20'],
+    ]);
   });
 });

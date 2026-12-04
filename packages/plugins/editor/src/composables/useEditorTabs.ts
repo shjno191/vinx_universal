@@ -21,6 +21,8 @@ export interface Tab {
   rawCsvContent?: string;
   isCsvFormatted?: boolean;
   isExcelMode?: boolean;
+  excelUndoStack?: string[];
+  excelRedoStack?: string[];
 }
 
 export function useEditorTabs() {

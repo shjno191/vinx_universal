@@ -27,6 +27,10 @@ import {
   getExcelColumnLabel,
   parseDelimitedGrid,
   gridToDelimitedText,
+  extractColumnsAsTsv,
+  extractCellRangeAsTsv,
+  deleteGridRows,
+  deleteGridColumns,
   convertContentToMarkdown
 } from './utils/excel-markdown-helper';
 import { findJavaDefinitionInText } from './utils/java-definition-helper';
@@ -752,7 +756,479 @@ const convertTabEncoding = async () => {
 
 watch(triggerCloseModals, () => {
   showEncodingModal.value = false;
+  closeExcelContextMenu();
 });
+
+const selectedExcelCols = ref<Record<'left' | 'right', Set<number>>>({
+  left: new Set<number>(),
+  right: new Set<number>()
+});
+const selectedExcelRows = ref<Record<'left' | 'right', Set<number>>>({
+  left: new Set<number>(),
+  right: new Set<number>()
+});
+const lastSelectedExcelCol: Record<'left' | 'right', number | null> = {
+  left: null,
+  right: null
+};
+const lastSelectedExcelRow: Record<'left' | 'right', number | null> = {
+  left: null,
+  right: null
+};
+const isDraggingExcelCols: Record<'left' | 'right', boolean> = {
+  left: false,
+  right: false
+};
+const selectedExcelRange = ref<
+  Record<
+    'left' | 'right',
+    { startRow: number; startCol: number; endRow: number; endCol: number } | null
+  >
+>({
+  left: null,
+  right: null
+});
+const isDraggingExcelCells: Record<'left' | 'right', boolean> = {
+  left: false,
+  right: false
+};
+const excelContextMenu = ref<{
+  show: boolean;
+  x: number;
+  y: number;
+  pane: 'left' | 'right';
+  type: 'row' | 'col';
+  index: number;
+}>({
+  show: false,
+  x: 0,
+  y: 0,
+  pane: 'left',
+  type: 'row',
+  index: 0
+});
+const excelViewRefs: Record<'left' | 'right', HTMLElement | null> = {
+  left: null,
+  right: null
+};
+let lastExcelCellUndoKey: string | null = null;
+let lastExcelCellUndoAt = 0;
+
+const closeExcelContextMenu = () => {
+  if (excelContextMenu.value.show) {
+    excelContextMenu.value.show = false;
+  }
+};
+
+const handleExcelGlobalMouseUp = () => {
+  isDraggingExcelCols.left = false;
+  isDraggingExcelCols.right = false;
+  isDraggingExcelCells.left = false;
+  isDraggingExcelCells.right = false;
+};
+
+watch(triggerCloseModals, () => {
+  showEncodingModal.value = false;
+  closeExcelContextMenu();
+});
+
+const pushExcelUndoSnapshot = (tab: Tab, snapshotContent?: string) => {
+  const snap = snapshotContent !== undefined ? snapshotContent : tab.content;
+  if (!tab.excelUndoStack) tab.excelUndoStack = [];
+  if (tab.excelUndoStack[tab.excelUndoStack.length - 1] !== snap) {
+    tab.excelUndoStack.push(snap);
+    if (tab.excelUndoStack.length > 100) tab.excelUndoStack.shift();
+  }
+  tab.excelRedoStack = [];
+};
+
+const undoExcelEdit = (pane: 'left' | 'right') => {
+  const tab = getTabByPane(pane);
+  if (!tab || !tab.excelUndoStack || tab.excelUndoStack.length === 0) return;
+  const prev = tab.excelUndoStack.pop()!;
+  if (!tab.excelRedoStack) tab.excelRedoStack = [];
+  tab.excelRedoStack.push(tab.content);
+  tab.content = prev;
+  tab.isModified = true;
+  lastExcelCellUndoKey = null;
+  showEditorToast('Undo', 'info');
+};
+
+const redoExcelEdit = (pane: 'left' | 'right') => {
+  const tab = getTabByPane(pane);
+  if (!tab || !tab.excelRedoStack || tab.excelRedoStack.length === 0) return;
+  const next = tab.excelRedoStack.pop()!;
+  if (!tab.excelUndoStack) tab.excelUndoStack = [];
+  tab.excelUndoStack.push(tab.content);
+  tab.content = next;
+  tab.isModified = true;
+  lastExcelCellUndoKey = null;
+  showEditorToast('Redo', 'info');
+};
+
+const selectExcelColumn = (pane: 'left' | 'right', colIdx: number, e: MouseEvent) => {
+  selectedExcelRows.value[pane] = new Set<number>();
+  selectedExcelRange.value[pane] = null;
+
+  const next = new Set(selectedExcelCols.value[pane]);
+  if (e.shiftKey) {
+    const anchor = lastSelectedExcelCol[pane] !== null ? lastSelectedExcelCol[pane]! : 0;
+    const start = Math.min(anchor, colIdx);
+    const end = Math.max(anchor, colIdx);
+    if (!e.ctrlKey && !e.metaKey) next.clear();
+    for (let c = start; c <= end; c++) next.add(c);
+  } else if (e.ctrlKey || e.metaKey) {
+    if (next.has(colIdx)) next.delete(colIdx);
+    else next.add(colIdx);
+    lastSelectedExcelCol[pane] = colIdx;
+  } else {
+    next.clear();
+    next.add(colIdx);
+    lastSelectedExcelCol[pane] = colIdx;
+  }
+  selectedExcelCols.value[pane] = next;
+  nextTick(() => excelViewRefs[pane]?.focus());
+};
+
+const onExcelColMouseDown = (pane: 'left' | 'right', colIdx: number, e: MouseEvent) => {
+  if (e.button !== 0) return;
+  closeExcelContextMenu();
+  selectExcelColumn(pane, colIdx, e);
+  if (!e.shiftKey && !e.ctrlKey && !e.metaKey) {
+    isDraggingExcelCols[pane] = true;
+  }
+};
+
+const onExcelColMouseEnter = (pane: 'left' | 'right', colIdx: number) => {
+  if (!isDraggingExcelCols[pane] || lastSelectedExcelCol[pane] === null) return;
+  const anchor = lastSelectedExcelCol[pane]!;
+  const start = Math.min(anchor, colIdx);
+  const end = Math.max(anchor, colIdx);
+  const next = new Set<number>();
+  for (let c = start; c <= end; c++) next.add(c);
+  selectedExcelCols.value[pane] = next;
+};
+
+const selectExcelRow = (pane: 'left' | 'right', rowIdx: number, e: MouseEvent) => {
+  selectedExcelCols.value[pane] = new Set<number>();
+  selectedExcelRange.value[pane] = null;
+
+  const next = new Set(selectedExcelRows.value[pane]);
+  if (e.shiftKey) {
+    const anchor = lastSelectedExcelRow[pane] !== null ? lastSelectedExcelRow[pane]! : 0;
+    const start = Math.min(anchor, rowIdx);
+    const end = Math.max(anchor, rowIdx);
+    if (!e.ctrlKey && !e.metaKey) next.clear();
+    for (let r = start; r <= end; r++) next.add(r);
+  } else if (e.ctrlKey || e.metaKey) {
+    if (next.has(rowIdx)) next.delete(rowIdx);
+    else next.add(rowIdx);
+    lastSelectedExcelRow[pane] = rowIdx;
+  } else {
+    next.clear();
+    next.add(rowIdx);
+    lastSelectedExcelRow[pane] = rowIdx;
+  }
+  selectedExcelRows.value[pane] = next;
+  nextTick(() => excelViewRefs[pane]?.focus());
+};
+
+const onExcelCellMouseDown = (
+  pane: 'left' | 'right',
+  rowIdx: number,
+  colIdx: number,
+  e: MouseEvent
+) => {
+  closeExcelContextMenu();
+  if (e.button !== 0) return;
+
+  selectedExcelCols.value[pane] = new Set<number>();
+  selectedExcelRows.value[pane] = new Set<number>();
+  lastSelectedExcelCol[pane] = colIdx;
+  lastSelectedExcelRow[pane] = rowIdx;
+
+  const existing = selectedExcelRange.value[pane];
+  if (e.shiftKey && existing) {
+    e.preventDefault();
+    selectedExcelRange.value[pane] = {
+      startRow: existing.startRow,
+      startCol: existing.startCol,
+      endRow: rowIdx,
+      endCol: colIdx
+    };
+    window.getSelection()?.removeAllRanges();
+    nextTick(() => excelViewRefs[pane]?.focus());
+    return;
+  }
+
+  isDraggingExcelCells[pane] = true;
+  selectedExcelRange.value[pane] = {
+    startRow: rowIdx,
+    startCol: colIdx,
+    endRow: rowIdx,
+    endCol: colIdx
+  };
+};
+
+const onExcelCellMouseEnter = (pane: 'left' | 'right', rowIdx: number, colIdx: number) => {
+  if (!isDraggingExcelCells[pane]) return;
+  const cur = selectedExcelRange.value[pane];
+  if (!cur) return;
+  selectedExcelRange.value[pane] = {
+    ...cur,
+    endRow: rowIdx,
+    endCol: colIdx
+  };
+  if (rowIdx !== cur.startRow || colIdx !== cur.startCol) {
+    window.getSelection()?.removeAllRanges();
+    if (document.activeElement instanceof HTMLInputElement) {
+      document.activeElement.blur();
+    }
+    excelViewRefs[pane]?.focus();
+  }
+};
+
+const hasMultiCellRange = (pane: 'left' | 'right'): boolean => {
+  const r = selectedExcelRange.value[pane];
+  return Boolean(r && (r.startRow !== r.endRow || r.startCol !== r.endCol));
+};
+
+const getSelectedRangeSummary = (pane: 'left' | 'right'): string => {
+  const r = selectedExcelRange.value[pane];
+  if (!r || (r.startRow === r.endRow && r.startCol === r.endCol)) return '';
+  const rowCount = Math.abs(r.endRow - r.startRow) + 1;
+  const colCount = Math.abs(r.endCol - r.startCol) + 1;
+  return `${rowCount}~${colCount}`;
+};
+
+const isExcelCellInSelection = (
+  pane: 'left' | 'right',
+  rowIdx: number,
+  colIdx: number
+): boolean => {
+  if (selectedExcelCols.value[pane].has(colIdx)) return true;
+  if (selectedExcelRows.value[pane].has(rowIdx)) return true;
+  const r = selectedExcelRange.value[pane];
+  if (!r || (r.startRow === r.endRow && r.startCol === r.endCol)) return false;
+  const rMin = Math.min(r.startRow, r.endRow);
+  const rMax = Math.max(r.startRow, r.endRow);
+  const cMin = Math.min(r.startCol, r.endCol);
+  const cMax = Math.max(r.startCol, r.endCol);
+  return rowIdx >= rMin && rowIdx <= rMax && colIdx >= cMin && colIdx <= cMax;
+};
+
+const clearExcelSelections = (pane: 'left' | 'right') => {
+  selectedExcelCols.value[pane] = new Set<number>();
+  selectedExcelRows.value[pane] = new Set<number>();
+  selectedExcelRange.value[pane] = null;
+};
+
+const openExcelIndexContextMenu = (
+  e: MouseEvent,
+  pane: 'left' | 'right',
+  type: 'row' | 'col',
+  index: number
+) => {
+  e.preventDefault();
+  e.stopPropagation();
+
+  if (type === 'row') {
+    if (!selectedExcelRows.value[pane].has(index)) {
+      selectedExcelRows.value[pane] = new Set<number>([index]);
+      lastSelectedExcelRow[pane] = index;
+    }
+    selectedExcelCols.value[pane] = new Set<number>();
+    selectedExcelRange.value[pane] = null;
+  } else {
+    if (!selectedExcelCols.value[pane].has(index)) {
+      selectedExcelCols.value[pane] = new Set<number>([index]);
+      lastSelectedExcelCol[pane] = index;
+    }
+    selectedExcelRows.value[pane] = new Set<number>();
+    selectedExcelRange.value[pane] = null;
+  }
+
+  excelContextMenu.value = {
+    show: true,
+    x: e.clientX,
+    y: e.clientY,
+    pane,
+    type,
+    index
+  };
+};
+
+const deleteExcelContextTarget = () => {
+  const ctx = excelContextMenu.value;
+  if (!ctx.show) return;
+  const tab = getTabByPane(ctx.pane);
+  closeExcelContextMenu();
+  if (!tab) return;
+
+  const parsed = parseDelimitedGrid(tab.content);
+  if (parsed.rows.length === 0) return;
+
+  pushExcelUndoSnapshot(tab);
+  let nextRows: string[][];
+  let toastLabel = '';
+
+  if (ctx.type === 'row') {
+    const indices =
+      selectedExcelRows.value[ctx.pane].size > 0
+        ? Array.from(selectedExcelRows.value[ctx.pane])
+        : [ctx.index];
+    nextRows = deleteGridRows(parsed.rows, indices);
+    toastLabel = indices.length === 1 ? `Deleted row ${indices[0] + 1}` : `Deleted ${indices.length} rows`;
+  } else {
+    const indices =
+      selectedExcelCols.value[ctx.pane].size > 0
+        ? Array.from(selectedExcelCols.value[ctx.pane])
+        : [ctx.index];
+    nextRows = deleteGridColumns(parsed.rows, indices);
+    toastLabel =
+      indices.length === 1
+        ? `Deleted column ${getExcelColumnLabel(indices[0])}`
+        : `Deleted ${indices.length} columns`;
+  }
+
+  tab.content = gridToDelimitedText(nextRows, parsed.delimiter === ',' ? ',' : '\t');
+  tab.isModified = true;
+  clearExcelSelections(ctx.pane);
+  showEditorToast(toastLabel, 'info');
+};
+
+const copySelectedExcelColumns = async (pane: 'left' | 'right') => {
+  const tab = getTabByPane(pane);
+  const cols = selectedExcelCols.value[pane];
+  if (!tab || cols.size === 0) return;
+  const { rows } = parseDelimitedGrid(tab.content);
+  const tsv = extractColumnsAsTsv(rows, Array.from(cols));
+  if (!tsv) return;
+  const ok = await copyToClipboard(tsv);
+  if (ok) {
+    const label =
+      cols.size === 1
+        ? `column ${getExcelColumnLabel(Array.from(cols)[0])}`
+        : `${cols.size} columns`;
+    showEditorToast(`Copied ${label} for Excel`, 'success');
+  }
+};
+
+const copySelectedExcelRows = async (pane: 'left' | 'right') => {
+  const tab = getTabByPane(pane);
+  const rowSet = selectedExcelRows.value[pane];
+  if (!tab || rowSet.size === 0) return;
+  const { rows } = parseDelimitedGrid(tab.content);
+  const sorted = Array.from(rowSet).sort((a, b) => a - b);
+  const picked = sorted.map((r) => rows[r]).filter(Boolean);
+  if (picked.length === 0) return;
+  const ok = await copyToClipboard(gridToDelimitedText(picked, '\t'));
+  if (ok) {
+    showEditorToast(
+      `Copied ${picked.length === 1 ? `row ${sorted[0] + 1}` : `${picked.length} rows`} for Excel`,
+      'success'
+    );
+  }
+};
+
+const copySelectedExcelRange = async (pane: 'left' | 'right') => {
+  const tab = getTabByPane(pane);
+  const range = selectedExcelRange.value[pane];
+  if (!tab || !range) return;
+  const { rows } = parseDelimitedGrid(tab.content);
+  const tsv = extractCellRangeAsTsv(rows, range.startRow, range.startCol, range.endRow, range.endCol);
+  if (!tsv) return;
+  const ok = await copyToClipboard(tsv);
+  if (ok) {
+    showEditorToast(`Copied ${getSelectedRangeSummary(pane)} cells for Excel`, 'success');
+  }
+};
+
+const clearSelectedExcelRangeCells = (pane: 'left' | 'right') => {
+  const tab = getTabByPane(pane);
+  const range = selectedExcelRange.value[pane];
+  if (!tab || !range) return;
+  const parsed = parseDelimitedGrid(tab.content);
+  if (parsed.rows.length === 0) return;
+  pushExcelUndoSnapshot(tab);
+  const rows = parsed.rows.map((r) => [...r]);
+  const rMin = Math.max(0, Math.min(range.startRow, range.endRow));
+  const rMax = Math.min(rows.length - 1, Math.max(range.startRow, range.endRow));
+  const cMin = Math.max(0, Math.min(range.startCol, range.endCol));
+  const cMax = Math.min((rows[0]?.length || 1) - 1, Math.max(range.startCol, range.endCol));
+  for (let r = rMin; r <= rMax; r++) {
+    for (let c = cMin; c <= cMax; c++) {
+      rows[r][c] = '';
+    }
+  }
+  tab.content = gridToDelimitedText(rows, parsed.delimiter === ',' ? ',' : '\t');
+  tab.isModified = true;
+  showEditorToast('Cleared selected cells', 'info');
+};
+
+const handleExcelKeyDown = (e: KeyboardEvent, pane: 'left' | 'right') => {
+  const isMod = e.ctrlKey || e.metaKey;
+  const key = e.key.toLowerCase();
+
+  if (isMod && !e.altKey && !e.shiftKey && key === 'z') {
+    e.preventDefault();
+    e.stopPropagation();
+    undoExcelEdit(pane);
+    return;
+  }
+
+  if (isMod && !e.altKey && (key === 'y' || (e.shiftKey && key === 'z'))) {
+    e.preventDefault();
+    e.stopPropagation();
+    redoExcelEdit(pane);
+    return;
+  }
+
+  if (isMod && !e.altKey && !e.shiftKey && key === 'c') {
+    const target = e.target;
+    if (
+      target instanceof HTMLInputElement &&
+      target.selectionStart !== null &&
+      target.selectionEnd !== null &&
+      target.selectionStart !== target.selectionEnd
+    ) {
+      return;
+    }
+
+    if (selectedExcelCols.value[pane].size > 0) {
+      e.preventDefault();
+      e.stopPropagation();
+      void copySelectedExcelColumns(pane);
+      return;
+    }
+    if (selectedExcelRows.value[pane].size > 0) {
+      e.preventDefault();
+      e.stopPropagation();
+      void copySelectedExcelRows(pane);
+      return;
+    }
+    if (hasMultiCellRange(pane)) {
+      e.preventDefault();
+      e.stopPropagation();
+      void copySelectedExcelRange(pane);
+      return;
+    }
+  }
+
+  if ((e.key === 'Delete' || e.key === 'Backspace') && hasMultiCellRange(pane)) {
+    if (!(e.target instanceof HTMLInputElement)) {
+      e.preventDefault();
+      e.stopPropagation();
+      clearSelectedExcelRangeCells(pane);
+      return;
+    }
+  }
+
+  if (e.key === 'Escape') {
+    clearExcelSelections(pane);
+    closeExcelContextMenu();
+  }
+};
 
 const getExcelGrid = (tab?: Tab): string[][] => {
   if (!tab || !tab.content.trim()) return [];
@@ -763,11 +1239,14 @@ const toggleExcelMode = (pane: 'left' | 'right') => {
   const tab = getTabByPane(pane);
   if (!tab || tab.isDiff) return;
   tab.isExcelMode = !tab.isExcelMode;
+  selectedExcelCols.value[pane] = new Set<number>();
+  lastSelectedExcelCol[pane] = null;
   if (tab.isExcelMode) {
     activeCsvMode.value[pane] = false;
     if (editors[pane] && csvDecorations[pane].length > 0) {
       csvDecorations[pane] = editors[pane].deltaDecorations(csvDecorations[pane], []);
     }
+    nextTick(() => excelViewRefs[pane]?.focus());
     showEditorToast('Excel mode enabled (paste from Excel with Ctrl+V)', 'info');
   } else {
     showEditorToast('Returned to text editor', 'info');
@@ -777,6 +1256,14 @@ const toggleExcelMode = (pane: 'left' | 'right') => {
 const updateExcelCell = (pane: 'left' | 'right', rowIdx: number, colIdx: number, value: string) => {
   const tab = getTabByPane(pane);
   if (!tab) return;
+  const now = Date.now();
+  const cellKey = `${tab.id}:${rowIdx}:${colIdx}`;
+  if (lastExcelCellUndoKey !== cellKey || now - lastExcelCellUndoAt > 800) {
+    pushExcelUndoSnapshot(tab);
+  }
+  lastExcelCellUndoKey = cellKey;
+  lastExcelCellUndoAt = now;
+
   const parsed = parseDelimitedGrid(tab.content);
   const rows = parsed.rows.length > 0 ? parsed.rows.map((r) => [...r]) : [['']];
   while (rows.length <= rowIdx) {
@@ -800,6 +1287,9 @@ const applyPastedExcelText = (
 ) => {
   const { rows: pastedRows } = parseDelimitedGrid(pastedText);
   if (pastedRows.length === 0) return;
+
+  pushExcelUndoSnapshot(tab);
+  lastExcelCellUndoKey = null;
 
   const existing = parseDelimitedGrid(tab.content);
   if (!mergeAtCell || existing.rows.length === 0) {
@@ -871,6 +1361,7 @@ const pasteClipboardToExcel = async (pane: 'left' | 'right') => {
 const addExcelRow = (pane: 'left' | 'right') => {
   const tab = getTabByPane(pane);
   if (!tab) return;
+  pushExcelUndoSnapshot(tab);
   const parsed = parseDelimitedGrid(tab.content);
   const colCount = parsed.rows[0]?.length || 3;
   const rows = [...parsed.rows.map((r) => [...r]), new Array(colCount).fill('')];
@@ -881,6 +1372,7 @@ const addExcelRow = (pane: 'left' | 'right') => {
 const addExcelCol = (pane: 'left' | 'right') => {
   const tab = getTabByPane(pane);
   if (!tab) return;
+  pushExcelUndoSnapshot(tab);
   const parsed = parseDelimitedGrid(tab.content);
   const rows = parsed.rows.length > 0 ? parsed.rows.map((r) => [...r, '']) : [['', '', '']];
   tab.content = gridToDelimitedText(rows, parsed.delimiter === ',' ? ',' : '\t');
@@ -890,6 +1382,7 @@ const addExcelCol = (pane: 'left' | 'right') => {
 const createDefaultExcelTable = (pane: 'left' | 'right') => {
   const tab = getTabByPane(pane);
   if (!tab) return;
+  pushExcelUndoSnapshot(tab);
   tab.content = gridToDelimitedText(
     [
       ['Column A', 'Column B', 'Column C'],
@@ -1706,7 +2199,9 @@ watch(() => editorSettings.value?.colors, () => {
 onMounted(async () => { 
     window.addEventListener('keydown', handleKeyDown, true); 
     window.addEventListener('mousedown', handleEditorMouseDown, true);
-    window.addEventListener('mouseup', handleEditorMouseUp, true); 
+    window.addEventListener('mouseup', handleEditorMouseUp, true);
+    window.addEventListener('mouseup', handleExcelGlobalMouseUp);
+    window.addEventListener('click', closeExcelContextMenu); 
 
     // Register BOI Script language if not already registered
     if (!monaco.languages.getLanguages().some(lang => lang.id === 'boi-script')) {
@@ -1987,6 +2482,8 @@ onUnmounted(() => {
   window.removeEventListener('keydown', handleKeyDown, true); 
   window.removeEventListener('mousedown', handleEditorMouseDown, true);
   window.removeEventListener('mouseup', handleEditorMouseUp, true);
+  window.removeEventListener('mouseup', handleExcelGlobalMouseUp);
+  window.removeEventListener('click', closeExcelContextMenu);
   if (unlistenDropHandler) unlistenDropHandler();
 });
 
@@ -2298,6 +2795,33 @@ const handleContainerDrop = async (e: DragEvent) => {
       </transition>
     </Teleport>
 
+    <!-- Excel Index Context Menu -->
+    <Teleport to="body">
+      <div
+        v-if="excelContextMenu.show"
+        class="excel-context-menu"
+        :style="{ left: excelContextMenu.x + 'px', top: excelContextMenu.y + 'px' }"
+        @click.stop
+      >
+        <button
+          type="button"
+          class="excel-ctx-item"
+          @click="excelContextMenu.type === 'row' ? copySelectedExcelRows(excelContextMenu.pane) : copySelectedExcelColumns(excelContextMenu.pane); closeExcelContextMenu();"
+        >
+          {{ excelContextMenu.type === 'row'
+            ? (selectedExcelRows[excelContextMenu.pane].size > 1 ? `Copy ${selectedExcelRows[excelContextMenu.pane].size} Rows` : `Copy Row ${excelContextMenu.index + 1}`)
+            : (selectedExcelCols[excelContextMenu.pane].size > 1 ? `Copy ${selectedExcelCols[excelContextMenu.pane].size} Columns` : `Copy Column ${getExcelColumnLabel(excelContextMenu.index)}`)
+          }}
+        </button>
+        <button type="button" class="excel-ctx-item danger" @click="deleteExcelContextTarget">
+          {{ excelContextMenu.type === 'row'
+            ? (selectedExcelRows[excelContextMenu.pane].size > 1 ? `Delete ${selectedExcelRows[excelContextMenu.pane].size} Rows` : `Delete Row ${excelContextMenu.index + 1}`)
+            : (selectedExcelCols[excelContextMenu.pane].size > 1 ? `Delete ${selectedExcelCols[excelContextMenu.pane].size} Columns` : `Delete Column ${getExcelColumnLabel(excelContextMenu.index)}`)
+          }}
+        </button>
+      </div>
+    </Teleport>
+
     <!-- Encoding Modal -->
     <Teleport to="body">
       <transition name="fade">
@@ -2411,7 +2935,13 @@ const handleContainerDrop = async (e: DragEvent) => {
             </div>
           </template>
           <template v-else-if="activeTabLeft?.isExcelMode">
-            <div class="excel-mode-view" tabindex="0" @paste="handleExcelPaste($event, 'left')">
+            <div
+              class="excel-mode-view"
+              tabindex="0"
+              :ref="(el) => { excelViewRefs.left = el as HTMLElement | null; }"
+              @paste="handleExcelPaste($event, 'left')"
+              @keydown="handleExcelKeyDown($event, 'left')"
+            >
               <div class="excel-toolbar">
                 <div class="excel-toolbar-left">
                   <span class="excel-mode-pill">EXCEL MODE</span>
@@ -2420,6 +2950,31 @@ const handleContainerDrop = async (e: DragEvent) => {
                   </span>
                 </div>
                 <div class="excel-toolbar-actions">
+                  <button
+                    v-if="selectedExcelCols.left.size > 0"
+                    class="excel-tool-btn accent"
+                    @click="copySelectedExcelColumns('left')"
+                    title="Copy selected column(s) for Excel (Ctrl+C)"
+                  >
+                    Copy {{ selectedExcelCols.left.size === 1 ? 'Col ' + getExcelColumnLabel(Array.from(selectedExcelCols.left)[0]) : selectedExcelCols.left.size + ' Cols' }}
+                  </button>
+                  <button
+                    v-else-if="selectedExcelRows.left.size > 0"
+                    class="excel-tool-btn accent"
+                    @click="copySelectedExcelRows('left')"
+                    title="Copy selected row(s) for Excel (Ctrl+C)"
+                  >
+                    Copy {{ selectedExcelRows.left.size === 1 ? 'Row ' + (Array.from(selectedExcelRows.left)[0] + 1) : selectedExcelRows.left.size + ' Rows' }}
+                  </button>
+                  <button
+                    v-else-if="hasMultiCellRange('left')"
+                    class="excel-tool-btn accent"
+                    @click="copySelectedExcelRange('left')"
+                    title="Copy selected cells for Excel (Ctrl+C)"
+                  >
+                    Copy {{ getSelectedRangeSummary('left') }}
+                  </button>
+                  <button class="excel-tool-btn" @click="undoExcelEdit('left')" :disabled="!activeTabLeft.excelUndoStack?.length" title="Undo (Ctrl+Z)">Undo</button>
                   <button class="excel-tool-btn" @click="pasteClipboardToExcel('left')" title="Paste Excel data from clipboard">Paste Excel</button>
                   <button class="excel-tool-btn" @click="addExcelRow('left')">+ Row</button>
                   <button class="excel-tool-btn" @click="addExcelCol('left')">+ Col</button>
@@ -2439,16 +2994,40 @@ const handleContainerDrop = async (e: DragEvent) => {
                 <table class="excel-table">
                   <thead>
                     <tr>
-                      <th class="excel-corner-cell">#</th>
-                      <th v-for="(_col, cIdx) in getExcelGrid(activeTabLeft)[0]" :key="'col-' + cIdx" class="excel-col-header">
+                      <th class="excel-corner-cell" @click="clearExcelSelections('left')" title="Clear selection">#</th>
+                      <th
+                        v-for="(_col, cIdx) in getExcelGrid(activeTabLeft)[0]"
+                        :key="'col-' + cIdx"
+                        class="excel-col-header"
+                        :class="{ selected: selectedExcelCols.left.has(cIdx) }"
+                        @mousedown="onExcelColMouseDown('left', cIdx, $event)"
+                        @mouseenter="onExcelColMouseEnter('left', cIdx)"
+                        @contextmenu="openExcelIndexContextMenu($event, 'left', 'col', cIdx)"
+                        title="Click/Drag or Shift+Click to select column(s); Right-click to delete"
+                      >
                         {{ getExcelColumnLabel(cIdx) }}
                       </th>
                     </tr>
                   </thead>
                   <tbody>
                     <tr v-for="(row, rIdx) in getExcelGrid(activeTabLeft)" :key="'row-' + rIdx" :class="{ 'is-header-row': rIdx === 0 }">
-                      <td class="excel-row-header">{{ rIdx + 1 }}</td>
-                      <td v-for="(cell, cIdx) in row" :key="'cell-' + rIdx + '-' + cIdx" class="excel-cell">
+                      <td
+                        class="excel-row-header"
+                        :class="{ selected: selectedExcelRows.left.has(rIdx) }"
+                        @click="selectExcelRow('left', rIdx, $event)"
+                        @contextmenu="openExcelIndexContextMenu($event, 'left', 'row', rIdx)"
+                        title="Click or Shift+Click to select row(s); Right-click to delete"
+                      >
+                        {{ rIdx + 1 }}
+                      </td>
+                      <td
+                        v-for="(cell, cIdx) in row"
+                        :key="'cell-' + rIdx + '-' + cIdx"
+                        class="excel-cell"
+                        :class="{ 'col-selected': isExcelCellInSelection('left', rIdx, cIdx) }"
+                        @mousedown="onExcelCellMouseDown('left', rIdx, cIdx, $event)"
+                        @mouseenter="onExcelCellMouseEnter('left', rIdx, cIdx)"
+                      >
                         <input
                           type="text"
                           class="excel-cell-input"
@@ -2535,7 +3114,13 @@ const handleContainerDrop = async (e: DragEvent) => {
             </div>
           </template>
           <template v-else-if="activeTabRight?.isExcelMode">
-            <div class="excel-mode-view" tabindex="0" @paste="handleExcelPaste($event, 'right')">
+            <div
+              class="excel-mode-view"
+              tabindex="0"
+              :ref="(el) => { excelViewRefs.right = el as HTMLElement | null; }"
+              @paste="handleExcelPaste($event, 'right')"
+              @keydown="handleExcelKeyDown($event, 'right')"
+            >
               <div class="excel-toolbar">
                 <div class="excel-toolbar-left">
                   <span class="excel-mode-pill">EXCEL MODE</span>
@@ -2544,6 +3129,31 @@ const handleContainerDrop = async (e: DragEvent) => {
                   </span>
                 </div>
                 <div class="excel-toolbar-actions">
+                  <button
+                    v-if="selectedExcelCols.right.size > 0"
+                    class="excel-tool-btn accent"
+                    @click="copySelectedExcelColumns('right')"
+                    title="Copy selected column(s) for Excel (Ctrl+C)"
+                  >
+                    Copy {{ selectedExcelCols.right.size === 1 ? 'Col ' + getExcelColumnLabel(Array.from(selectedExcelCols.right)[0]) : selectedExcelCols.right.size + ' Cols' }}
+                  </button>
+                  <button
+                    v-else-if="selectedExcelRows.right.size > 0"
+                    class="excel-tool-btn accent"
+                    @click="copySelectedExcelRows('right')"
+                    title="Copy selected row(s) for Excel (Ctrl+C)"
+                  >
+                    Copy {{ selectedExcelRows.right.size === 1 ? 'Row ' + (Array.from(selectedExcelRows.right)[0] + 1) : selectedExcelRows.right.size + ' Rows' }}
+                  </button>
+                  <button
+                    v-else-if="hasMultiCellRange('right')"
+                    class="excel-tool-btn accent"
+                    @click="copySelectedExcelRange('right')"
+                    title="Copy selected cells for Excel (Ctrl+C)"
+                  >
+                    Copy {{ getSelectedRangeSummary('right') }}
+                  </button>
+                  <button class="excel-tool-btn" @click="undoExcelEdit('right')" :disabled="!activeTabRight.excelUndoStack?.length" title="Undo (Ctrl+Z)">Undo</button>
                   <button class="excel-tool-btn" @click="pasteClipboardToExcel('right')" title="Paste Excel data from clipboard">Paste Excel</button>
                   <button class="excel-tool-btn" @click="addExcelRow('right')">+ Row</button>
                   <button class="excel-tool-btn" @click="addExcelCol('right')">+ Col</button>
@@ -2563,16 +3173,40 @@ const handleContainerDrop = async (e: DragEvent) => {
                 <table class="excel-table">
                   <thead>
                     <tr>
-                      <th class="excel-corner-cell">#</th>
-                      <th v-for="(_col, cIdx) in getExcelGrid(activeTabRight)[0]" :key="'rcol-' + cIdx" class="excel-col-header">
+                      <th class="excel-corner-cell" @click="clearExcelSelections('right')" title="Clear selection">#</th>
+                      <th
+                        v-for="(_col, cIdx) in getExcelGrid(activeTabRight)[0]"
+                        :key="'rcol-' + cIdx"
+                        class="excel-col-header"
+                        :class="{ selected: selectedExcelCols.right.has(cIdx) }"
+                        @mousedown="onExcelColMouseDown('right', cIdx, $event)"
+                        @mouseenter="onExcelColMouseEnter('right', cIdx)"
+                        @contextmenu="openExcelIndexContextMenu($event, 'right', 'col', cIdx)"
+                        title="Click/Drag or Shift+Click to select column(s); Right-click to delete"
+                      >
                         {{ getExcelColumnLabel(cIdx) }}
                       </th>
                     </tr>
                   </thead>
                   <tbody>
                     <tr v-for="(row, rIdx) in getExcelGrid(activeTabRight)" :key="'rrow-' + rIdx" :class="{ 'is-header-row': rIdx === 0 }">
-                      <td class="excel-row-header">{{ rIdx + 1 }}</td>
-                      <td v-for="(cell, cIdx) in row" :key="'rcell-' + rIdx + '-' + cIdx" class="excel-cell">
+                      <td
+                        class="excel-row-header"
+                        :class="{ selected: selectedExcelRows.right.has(rIdx) }"
+                        @click="selectExcelRow('right', rIdx, $event)"
+                        @contextmenu="openExcelIndexContextMenu($event, 'right', 'row', rIdx)"
+                        title="Click or Shift+Click to select row(s); Right-click to delete"
+                      >
+                        {{ rIdx + 1 }}
+                      </td>
+                      <td
+                        v-for="(cell, cIdx) in row"
+                        :key="'rcell-' + rIdx + '-' + cIdx"
+                        class="excel-cell"
+                        :class="{ 'col-selected': isExcelCellInSelection('right', rIdx, cIdx) }"
+                        @mousedown="onExcelCellMouseDown('right', rIdx, cIdx, $event)"
+                        @mouseenter="onExcelCellMouseEnter('right', rIdx, cIdx)"
+                      >
                         <input
                           type="text"
                           class="excel-cell-input"
@@ -2914,7 +3548,41 @@ const handleContainerDrop = async (e: DragEvent) => {
   padding: 4px 8px;
 }
 .excel-corner-cell,
-.excel-row-header { width: 38px; min-width: 38px; }
+.excel-row-header { width: 38px; min-width: 38px; cursor: pointer; transition: background 0.12s, color 0.12s; }
+.excel-row-header:hover { background: rgba(99, 102, 241, 0.14); opacity: 1; }
+.excel-row-header.selected { background: var(--accent-color) !important; color: #ffffff !important; opacity: 1; }
+.excel-col-header { cursor: pointer; transition: background 0.12s, color 0.12s; }
+.excel-col-header:hover { background: rgba(99, 102, 241, 0.14); opacity: 1; }
+.excel-col-header.selected { background: var(--accent-color) !important; color: #ffffff !important; opacity: 1; }
+.excel-cell.col-selected { background: rgba(99, 102, 241, 0.12); box-shadow: inset 1px 0 rgba(99, 102, 241, 0.35), inset -1px 0 rgba(99, 102, 241, 0.35); }
+.excel-tool-btn:disabled { opacity: 0.4; cursor: not-allowed; }
+.excel-context-menu {
+  position: fixed;
+  z-index: 10050;
+  min-width: 155px;
+  padding: 4px;
+  border-radius: 8px;
+  background: var(--container-bg);
+  border: 1px solid rgba(128, 128, 128, 0.3);
+  box-shadow: 0 10px 28px rgba(0, 0, 0, 0.45);
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.excel-ctx-item {
+  border: none;
+  background: transparent;
+  color: var(--text-color);
+  text-align: left;
+  padding: 6px 10px;
+  border-radius: 5px;
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+}
+.excel-ctx-item:hover { background: rgba(99, 102, 241, 0.16); }
+.excel-ctx-item.danger { color: #f43f5e; }
+.excel-ctx-item.danger:hover { background: rgba(244, 63, 94, 0.15); }
 .excel-table thead th { position: sticky; top: 0; z-index: 2; background: var(--container-bg); }
 .excel-table tr.is-header-row .excel-cell-input { font-weight: 800; background: rgba(99, 102, 241, 0.08); }
 .excel-cell { border: 1px solid rgba(128, 128, 128, 0.2); padding: 0; min-width: 120px; }

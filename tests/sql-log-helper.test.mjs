@@ -2,6 +2,8 @@ import { describe, expect, it } from 'vitest';
 import {
   bindSqlParams,
   extractSqlFromLog,
+  joinExtractedSqls,
+  parseSearchIds,
   stripSqlComments,
 } from '../packages/plugins/sql-helper/src/sql-log-helper.ts';
 
@@ -39,5 +41,25 @@ describe('sql-log-helper', () => {
     expect(withoutComments).toBe(
       "INSERT INTO DT_RBT_KISO ( COMP_CD, SEQ_RB, INSERT_USER_ID ) SELECT WK.COMP_CD, '1' AS SEQ_RB, 'KAIB050010' FROM WK_RBT_VL WK WHERE WK.COMP_CD = '0000'"
     );
+  });
+
+  it('parses comma-separated search IDs and deduplicates case-insensitively', () => {
+    expect(parseSearchIds(' 3e44f2a5, 4e928fbf, 352ff4da, 3E44F2A5 , , 748741cb ')).toEqual([
+      '3e44f2a5',
+      '4e928fbf',
+      '352ff4da',
+      '748741cb',
+    ]);
+    expect(parseSearchIds('   ')).toEqual([]);
+  });
+
+  it('joins extracted SQL statements for Copy All while skipping empty or not-found entries', () => {
+    const joined = joinExtractedSqls([
+      'SELECT * FROM A WHERE ID = 1',
+      '-- No SQL found for this ID',
+      'INSERT INTO B VALUES (1);',
+      '   ',
+    ]);
+    expect(joined).toBe('SELECT * FROM A WHERE ID = 1;\n\nINSERT INTO B VALUES (1);');
   });
 });

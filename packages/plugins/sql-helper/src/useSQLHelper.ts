@@ -2,7 +2,7 @@ import { ref, shallowRef, computed, watch } from 'vue';
 import { invoke } from '@tauri-apps/api/core';
 import { open } from '@tauri-apps/plugin-dialog';
 import { sanitize, cleanAndFormatSql } from '@vinx/sdk';
-import { extractSqlFromLog } from './sql-log-helper';
+import { extractSqlFromLog, parseSearchIds } from './sql-log-helper';
 
 export interface Extraction {
   searchId: string;
@@ -67,6 +67,37 @@ export function useSQLHelper() {
       extractions.value[emptyIdx].searchId = cleanId;
     }
     processSql(emptyIdx);
+    updateDisplayHtml();
+  };
+
+  const extractByIds = (rawInput: string) => {
+    const ids = parseSearchIds(rawInput);
+    if (ids.length === 0) return;
+
+    ids.forEach((cleanId) => {
+      const existingIdx = extractions.value.findIndex(
+        ex => ex.searchId.trim().toLowerCase() === cleanId.toLowerCase()
+      );
+      if (existingIdx !== -1) {
+        const wasFormatted = Boolean(extractions.value[existingIdx].isFormatted);
+        processSql(existingIdx);
+        if (wasFormatted) {
+          formatSql(existingIdx);
+        }
+        return;
+      }
+
+      let targetIdx = extractions.value.findIndex(ex => !ex.searchId.trim());
+      if (targetIdx === -1) {
+        extractions.value.push({ searchId: cleanId, resultSql: '' });
+        targetIdx = extractions.value.length - 1;
+      } else {
+        extractions.value[targetIdx].searchId = cleanId;
+        extractions.value[targetIdx].isFormatted = false;
+      }
+      processSql(targetIdx);
+    });
+
     updateDisplayHtml();
   };
 
@@ -244,6 +275,7 @@ export function useSQLHelper() {
     formatSql,
     updateDisplayHtml,
     extractById,
+    extractByIds,
     isIdExtracted
   };
 }

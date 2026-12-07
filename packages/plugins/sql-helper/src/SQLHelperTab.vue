@@ -7,6 +7,7 @@ import {
   highlightSqlForEditor,
   computeLineCount,
 } from './sql-editor-helper';
+import { joinExtractedSqls } from './sql-log-helper';
 
 const props = defineProps<{ theme?: string; isActive?: boolean; active?: boolean }>();
 
@@ -28,14 +29,33 @@ const {
   chooseFile,
   formatSql,
   updateDisplayHtml,
-  extractById
+  extractById,
+  extractByIds
 } = useSQLHelper();
 
 const logDisplayRef = ref<HTMLElement | null>(null);
+const searchIdsInput = ref('');
+const copyAllFeedback = ref(false);
 
 const resetAll = () => {
   clearLog();
   clearAllExtractions();
+  searchIdsInput.value = '';
+};
+
+const handleGetSqlByIds = () => {
+  if (!searchIdsInput.value.trim()) return;
+  extractByIds(searchIdsInput.value);
+};
+
+const copyAllExtractions = async () => {
+  const combined = joinExtractedSqls(extractions.value.map((ext) => ext.resultSql));
+  if (!combined) return;
+  await navigator.clipboard.writeText(combined);
+  copyAllFeedback.value = true;
+  setTimeout(() => {
+    copyAllFeedback.value = false;
+  }, 1500);
 };
 
 const copyResult = (text: string) => navigator.clipboard.writeText(text);
@@ -264,8 +284,26 @@ onMounted(() => {
     <div v-show="activeSubTab === 'log'" class="sql-helper-split">
       <div class="log-viewer-pane border-right">
         <div class="pane-header glass-header">
-          <div class="header-left">
+          <div class="header-left log-header-left">
             <span class="pane-title">LOG VIEWER</span>
+            <div class="id-search-group">
+              <input
+                v-model="searchIdsInput"
+                type="text"
+                class="id-search-input"
+                placeholder="IDs: 3e44f2a5, 4e928fbf..."
+                title="Enter comma-separated SQL IDs and press Enter or click Get SQL"
+                @keydown.enter.prevent="handleGetSqlByIds"
+              />
+              <button
+                @click="handleGetSqlByIds"
+                :disabled="!searchIdsInput.trim()"
+                class="mini-get-sql-btn"
+                title="Extract SQL for entered IDs (Enter)"
+              >
+                Get SQL
+              </button>
+            </div>
           </div>
           <div class="header-actions">
             <button @click="pasteFromClipboard" class="mini-icon-btn" title="Paste from Clipboard (Ctrl+V)">
@@ -321,6 +359,15 @@ onMounted(() => {
               <input v-model="removeComments" type="checkbox" />
               <span>Remove Comment</span>
             </label>
+            <button
+              v-if="extractions.length > 0"
+              @click="copyAllExtractions"
+              class="mini-copy-all-btn"
+              title="Copy all extracted SQL"
+            >
+              <span v-html="Icons.Copy" class="btn-icon"></span>
+              {{ copyAllFeedback ? 'Copied!' : 'Copy All' }}
+            </button>
             <button
               v-if="extractions.length > 0"
               @click="clearAllExtractions"
@@ -628,12 +675,57 @@ onMounted(() => {
 .pane-header { padding: 8px 15px; display: flex; justify-content: space-between; align-items: center; min-height: 40px; flex-shrink: 0; }
 .pane-title { font-size: 0.7rem; font-weight: 900; letter-spacing: 0.1em; color: var(--accent-color); opacity: 0.8; }
 .header-left { display: flex; align-items: center; gap: 12px; }
+.log-header-left { flex: 1; min-width: 0; margin-right: 10px; }
+.id-search-group { display: flex; align-items: center; gap: 6px; flex: 1; max-width: 420px; min-width: 180px; }
+.id-search-input {
+  flex: 1;
+  min-width: 0;
+  background: rgba(128, 128, 128, 0.1);
+  border: 1px solid rgba(128, 128, 128, 0.22);
+  color: var(--text-color);
+  border-radius: 7px;
+  padding: 4px 9px;
+  font-size: 0.72rem;
+  font-family: 'Fira Code', 'Consolas', monospace;
+  outline: none;
+  transition: border-color 0.2s, background 0.2s;
+}
+.id-search-input:focus {
+  border-color: var(--accent-color);
+  background: rgba(128, 128, 128, 0.14);
+}
+.id-search-input::placeholder {
+  color: var(--text-color);
+  opacity: 0.45;
+}
+.mini-get-sql-btn {
+  background: rgba(99, 102, 241, 0.14);
+  border: 1px solid rgba(99, 102, 241, 0.35);
+  color: var(--accent-color);
+  padding: 4px 10px;
+  border-radius: 7px;
+  cursor: pointer;
+  font-size: 0.7rem;
+  font-weight: 800;
+  white-space: nowrap;
+  transition: all 0.2s;
+}
+.mini-get-sql-btn:hover:not(:disabled) {
+  background: rgba(99, 102, 241, 0.24);
+  transform: translateY(-1px);
+}
+.mini-get-sql-btn:disabled {
+  opacity: 0.35;
+  cursor: not-allowed;
+}
 .extraction-count { font-size: 0.65rem; background: rgba(99, 102, 241, 0.15); color: var(--accent-color); padding: 2px 8px; border-radius: 12px; font-weight: 700; }
 
 .header-actions { display: flex; align-items: center; gap: 8px; }
 .mini-icon-btn { background: rgba(128, 128, 128, 0.1); border: 1px solid rgba(128, 128, 128, 0.15); cursor: pointer; color: var(--text-color); padding: 6px; border-radius: 8px; transition: all 0.2s; display: flex; align-items: center; justify-content: center; opacity: 0.7; }
 .mini-icon-btn:hover:not(:disabled) { background: rgba(128, 128, 128, 0.2); opacity: 1; transform: translateY(-1px); }
 .mini-icon-btn:disabled { opacity: 0.25; cursor: not-allowed; }
+.mini-copy-all-btn { background: rgba(16, 185, 129, 0.1); border: 1px solid rgba(16, 185, 129, 0.32); color: #10b981; padding: 4px 10px; border-radius: 7px; cursor: pointer; font-size: 0.7rem; font-weight: 800; display: inline-flex; align-items: center; gap: 4px; transition: all 0.2s; white-space: nowrap; }
+.mini-copy-all-btn:hover { background: rgba(16, 185, 129, 0.18); transform: translateY(-1px); }
 .mini-clear-all-btn { background: rgba(244, 63, 94, 0.08); border: 1px solid rgba(244, 63, 94, 0.3); color: #f43f5e; padding: 4px 10px; border-radius: 7px; cursor: pointer; font-size: 0.7rem; font-weight: 800; display: inline-flex; align-items: center; transition: all 0.2s; }
 .mini-clear-all-btn:hover { background: rgba(244, 63, 94, 0.16); transform: translateY(-1px); }
 .remove-comment-toggle { display: inline-flex; align-items: center; gap: 6px; font-size: 0.72rem; font-weight: 700; color: var(--text-color); opacity: 0.85; cursor: pointer; user-select: none; padding: 4px 8px; border-radius: 7px; background: rgba(128, 128, 128, 0.08); border: 1px solid rgba(128, 128, 128, 0.18); transition: all 0.2s; }

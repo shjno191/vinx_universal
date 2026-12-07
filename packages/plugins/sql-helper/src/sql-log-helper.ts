@@ -159,3 +159,40 @@ export function extractSqlFromLog(
 
   return decoded.replace(/\s+/g, ' ').trim();
 }
+
+/**
+ * Parses a comma-separated list of PreparedStatement IDs,
+ * trimming whitespace, dropping empty entries, and deduplicating case-insensitively.
+ */
+export function parseSearchIds(input: string): string[] {
+  if (!input || !input.trim()) return [];
+  const seen = new Set<string>();
+  const ids: string[] = [];
+
+  for (const raw of input.split(',')) {
+    const clean = raw.trim();
+    if (!clean) continue;
+    const key = clean.toLowerCase();
+    if (seen.has(key)) continue;
+    seen.add(key);
+    ids.push(clean);
+  }
+
+  return ids;
+}
+
+/**
+ * Joins multiple extracted SQL statements for Copy All,
+ * skipping empty entries and placeholder not-found messages.
+ */
+export function joinExtractedSqls(sqlList: string[]): string {
+  const valid = sqlList
+    .map((sql) => sql.trim())
+    .filter((sql) => sql.length > 0 && !sql.startsWith('-- No SQL found'));
+
+  if (valid.length === 0) return '';
+
+  return valid
+    .map((sql) => (sql.endsWith(';') ? sql : `${sql};`))
+    .join('\n\n');
+}

@@ -1,17 +1,20 @@
-import { ref, shallowRef, computed } from 'vue';
+import { ref, shallowRef, computed, watch } from 'vue';
 import { invoke } from '@tauri-apps/api/core';
 import { open } from '@tauri-apps/plugin-dialog';
 import { sanitize, cleanAndFormatSql } from '@vinx/sdk';
+import { extractSqlFromLog } from './sql-log-helper';
 
 export interface Extraction {
   searchId: string;
   resultSql: string;
+  isFormatted?: boolean;
 }
 
 export function useSQLHelper() {
   const logPath = ref('');
   const logContent = shallowRef('');
   const extractions = ref<Extraction[]>([]);
+  const removeComments = ref(false);
   const displayHtml = shallowRef('');
   const isLoading = ref(false);
   const isLogTooLarge = computed(() => logContent.value.length > 200000);
@@ -102,11 +105,14 @@ export function useSQLHelper() {
     if (!sql || sql.startsWith('--')) return sql;
     const escapeHtml = (u: string) => u.replace(/[&<>"']/g, m => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[m]||m));
 
-    // 1. Protect strings
-    const strings: string[] = [];
-    let h = sql.replace(/'([^']*)'/g, (_match, strContent) => {
-      strings.push(strContent);
-      return `___SQL_STR_${strings.length - 1}___`;
+    // 1. Protect strings and block comments
+    const tokens: { type: 'str' | 'cmt'; value: string }[] = [];
+    let h = sql.replace(/'([^']*)'|(\/\*[\s\S]*?\*\/)/g, (match, strContent, cmtContent) => {
+      tokens.push({
+        type: cmtContent !== undefined ? 'cmt' : 'str',
+        value: cmtContent !== undefined ? cmtContent : strContent,
+      });
+      return `___SQL_STR_${tokens.length - 1}___`;
     });
 
     h = escapeHtml(h);
@@ -125,10 +131,14 @@ export function useSQLHelper() {
     const keywords = /\b(SELECT|FROM|WHERE|JOIN|LEFT|RIGHT|INNER|OUTER|CROSS|ON|AND|OR|IN|ORDER BY|GROUP BY|LIMIT|OFFSET|AS|TRIM|INSERT|INTO|UPDATE|DELETE|SET|VALUES|COUNT|AVG|SUM|MIN|MAX|HAVING|DISTINCT|UNION|ALL|EXISTS|IS|NULL|NOT|BETWEEN|CASE|WHEN|THEN|ELSE|END|ASC|DESC|LIKE|ILIKE|CREATE|DROP|ALTER|TABLE)\b/gi;
     h = h.replace(keywords, '<span class="sql-kwd">$1</span>');
 
-    // 4. Restore strings with syntax class
+    // 4. Restore strings and comments with syntax classes
     h = h.replace(/___SQL_STR_(\d+)___/g, (_m, idx) => {
-      const original = strings[parseInt(idx, 10)] || '';
-      return `<span class="sql-str">'${escapeHtml(original)}'</span>`;
+      const tok = tokens[parseInt(idx, 10)];
+      if (!tok) return '';
+      if (tok.type === 'cmt') {
+        return `<span class="sql-cmt">${escapeHtml(tok.value)}</span>`;
+      }
+      return `<span class="sql-str">'${escapeHtml(tok.value)}'</span>`;
     });
 
     return sanitize(h);
@@ -166,43 +176,11 @@ export function useSQLHelper() {
 
   const processSql = (index: number) => {
     if (!extractions.value[index]) return;
-    const idToFind = extractions.value[index].searchId.trim().toLowerCase();
-    if (!idToFind) return;
-    const lines = logContent.value.split(/\r?\n/);
-    let foundSql = '', foundParams = '';
-
-    for (let i = 0; i < lines.length; i++) {
-      const line = lines[i];
-      const isIdMatch = line.toLowerCase().includes(`id=${idToFind}`) || line.toLowerCase().includes(`id=(${idToFind})`);
-      
-      if (isIdMatch) {
-        const sqlMatch = line.match(/sql\s*=\s*(.+?)(?=\s*,\s*\w+\s*=|$)/i);
-        if (sqlMatch) foundSql = sqlMatch[1];
-        
-        const paramsMatch = line.match(/params\s*=\s*\[(.+?)\](?=\s*,\s*\w+\s*=|$)/i);
-        if (paramsMatch) foundParams = paramsMatch[1];
-      }
-    }
-
-    if (foundSql) {
-      let result = foundSql;
-      if (foundParams) {
-        const paramParts = foundParams.match(/\[?([^\]\[]+)\]?/g) || foundParams.split(',');
-        const formattedParams = paramParts.map(p => {
-          let clean = p.replace(/[\[\]]/g, '').trim();
-          const parts = clean.split(':');
-          if (parts.length >= 3) return parts.slice(2).join(':'); 
-          return clean;
-        });
-        formattedParams.forEach(p => {
-          result = result.replace('?', `'${p}'`);
-        });
-      }
-      let decoded = result.replace(/&#039;/g, "'").replace(/&quot;/g, '"').replace(/&amp;/g, '&').replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/#039;/g, "'");
-      extractions.value[index].resultSql = decoded.replace(/\s+/g, ' ').trim();
-    } else {
-      extractions.value[index].resultSql = '-- No SQL found for this ID';
-    }
+    const searchId = extractions.value[index].searchId.trim();
+    if (!searchId) return;
+    extractions.value[index].resultSql = extractSqlFromLog(logContent.value, searchId, {
+      removeComments: removeComments.value,
+    });
   };
 
   const formatSql = (index: number) => {
@@ -210,7 +188,19 @@ export function useSQLHelper() {
     const sql = extractions.value[index].resultSql;
     if (!sql || sql.startsWith('--')) return;
     extractions.value[index].resultSql = cleanAndFormatSql(sql);
+    extractions.value[index].isFormatted = true;
   };
+
+  watch(removeComments, () => {
+    extractions.value.forEach((ext, index) => {
+      if (!ext.searchId.trim()) return;
+      const wasFormatted = Boolean(ext.isFormatted);
+      processSql(index);
+      if (wasFormatted) {
+        formatSql(index);
+      }
+    });
+  });
 
   const updateDisplayHtml = () => {
     const escapeHtml = (u: string) => u.replace(/[&<>"']/g, m => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[m]||m));
@@ -238,6 +228,7 @@ export function useSQLHelper() {
     logPath,
     logContent,
     extractions,
+    removeComments,
     displayHtml,
     detectedIds,
     isLoading,

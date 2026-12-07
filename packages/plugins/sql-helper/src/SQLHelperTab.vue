@@ -16,6 +16,7 @@ const {
   logPath,
   logContent,
   extractions,
+  removeComments,
   displayHtml,
   isLogTooLarge,
   clearLog,
@@ -315,15 +316,21 @@ onMounted(() => {
             <span class="pane-title">SQL EXTRACTIONS</span>
             <span v-if="extractions.length > 0" class="extraction-count">{{ extractions.length }}</span>
           </div>
-          <button
-            v-if="extractions.length > 0"
-            @click="clearAllExtractions"
-            class="mini-clear-all-btn"
-            title="Clear all extracted SQL"
-          >
-            <span v-html="Icons.Trash" class="btn-icon"></span>
-            Clear All ({{ extractions.length }})
-          </button>
+          <div class="header-actions">
+            <label class="remove-comment-toggle" title="Remove SQL comments (/* ... */ and -- ...)">
+              <input v-model="removeComments" type="checkbox" />
+              <span>Remove Comment</span>
+            </label>
+            <button
+              v-if="extractions.length > 0"
+              @click="clearAllExtractions"
+              class="mini-clear-all-btn"
+              title="Clear all extracted SQL"
+            >
+              <span v-html="Icons.Trash" class="btn-icon"></span>
+              Clear All ({{ extractions.length }})
+            </button>
+          </div>
         </div>
         <div class="extraction-list">
           <div v-if="extractions.length === 0" class="empty-extractions">
@@ -629,6 +636,10 @@ onMounted(() => {
 .mini-icon-btn:disabled { opacity: 0.25; cursor: not-allowed; }
 .mini-clear-all-btn { background: rgba(244, 63, 94, 0.08); border: 1px solid rgba(244, 63, 94, 0.3); color: #f43f5e; padding: 4px 10px; border-radius: 7px; cursor: pointer; font-size: 0.7rem; font-weight: 800; display: inline-flex; align-items: center; transition: all 0.2s; }
 .mini-clear-all-btn:hover { background: rgba(244, 63, 94, 0.16); transform: translateY(-1px); }
+.remove-comment-toggle { display: inline-flex; align-items: center; gap: 6px; font-size: 0.72rem; font-weight: 700; color: var(--text-color); opacity: 0.85; cursor: pointer; user-select: none; padding: 4px 8px; border-radius: 7px; background: rgba(128, 128, 128, 0.08); border: 1px solid rgba(128, 128, 128, 0.18); transition: all 0.2s; }
+.remove-comment-toggle:hover { opacity: 1; background: rgba(128, 128, 128, 0.14); }
+.remove-comment-toggle input[type="checkbox"] { accent-color: var(--accent-color); cursor: pointer; margin: 0; }
+:deep(.sql-cmt) { color: #6a9955; font-style: italic; }
 
 .log-pane-content { flex: 1; position: relative; display: flex; flex-direction: column; overflow: hidden; }
 

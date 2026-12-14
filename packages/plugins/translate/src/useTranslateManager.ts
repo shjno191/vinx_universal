@@ -272,9 +272,9 @@ export function useTranslateManager() {
         const headerRow = (jsonData[0] || []).map(h => String(h).toLowerCase().trim());
         const findCol = (keywords: string[]) => headerRow.findIndex(h => keywords.some(k => h.includes(k)));
 
-        const hJp = findCol(['jp', 'japan', 'nhật']);
+        const hJp = findCol(['jp', 'japan', 'nh?t']);
         const hEn = findCol(['en', 'english', 'anh']);
-        const hVi = findCol(['vi', 'viet', 'việt']);
+        const hVi = findCol(['vi', 'viet', 'vi?t']);
 
         if (hJp >= 0 && hEn >= 0 && hVi >= 0 && new Set([hJp, hEn, hVi]).size === 3) {
           jpIdx = hJp; enIdx = hEn; viIdx = hVi;
@@ -291,7 +291,7 @@ export function useTranslateManager() {
 
               if (/[\u3040-\u309F\u30A0-\u30FF\u4E00-\u9FAF]/.test(s) && s.length < 50) {
                 colProfiles[colIdx].jp++;
-              } else if (/[àáảãạâầấẩẫậăằắẳẵặèéẻẽẹêềếểễệìíỉĩịòóỏõọôồốổỗộơờớởỡợùúủũụưừứửữựỳýỷỹỵđ]/i.test(s)) {
+              } else if (/[???????????????????????????????????????????????????????????????????]/i.test(s)) {
                 colProfiles[colIdx].vi++;
               } else if (/^[A-Za-z0-9_$#.\s\-\/]+$/.test(s) && /[A-Za-z]/.test(s)) {
                 colProfiles[colIdx].en++;
@@ -1117,9 +1117,17 @@ export function useTranslateManager() {
           for (const sheetName of cached.sheetNames || Object.keys(mappings)) {
             const fullKey = makeSheetKey(file, sheetName);
             const mapping = mappings[sheetName] || {};
-            const meta = updatedMetadata[fullKey] || normalizeSheetMetadata(cached.sheetMetadata?.[sheetName]);
+            const meta =
+              updatedMetadata[fullKey] ||
+              normalizeSheetMetadata(cached.sheetMetadata?.[sheetName]);
+            if (!updatedMetadata[fullKey] && (meta.logicalName || meta.physicalName)) {
+              updatedMetadata[fullKey] = meta;
+              stateChanged = true;
+            }
 
-            const candidateTerms: string[] = [];
+            const candidateTerms: string[] = [sheetName];
+            if (meta?.logicalName) candidateTerms.push(meta.logicalName);
+            if (meta?.physicalName) candidateTerms.push(meta.physicalName);
             for (const [logical, physical] of Object.entries(mapping)) {
               if (logical) candidateTerms.push(logical);
               if (physical) candidateTerms.push(String(physical));
@@ -1157,7 +1165,9 @@ export function useTranslateManager() {
               updatedMetadata[fullKey] = meta;
               updatedRowCounts[fullKey] = meta.rowCount;
 
-              const candidateTerms: string[] = [];
+              const candidateTerms: string[] = [sheetName];
+              if (meta?.logicalName) candidateTerms.push(meta.logicalName);
+              if (meta?.physicalName) candidateTerms.push(meta.physicalName);
               if (mapping && mapping.size > 0) {
                 const plainMapping = Object.fromEntries(mapping);
                 newMappings[sheetName] = plainMapping;

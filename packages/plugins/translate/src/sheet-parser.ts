@@ -160,8 +160,8 @@ function isPureNumericOrFlag(s: string): boolean {
 }
 
 function isGenericColumnHeader(s: string): boolean {
-  const norm = s.replace(/[\s　]+/g, '').toLowerCase();
-  return /^(論理名|物理名|論理カラム名|物理カラム名|カラム論理名|カラム物理名|項目論理名|項目物理名|項目名|no\.?|番号)$/.test(norm);
+  const norm = s.replace(/[\s\u3000]+/g, '').toLowerCase();
+  return /^(\u8ad6\u7406\u540d|\u7269\u7406\u540d|\u8ad6\u7406\u30ab\u30e9\u30e0\u540d|\u7269\u7406\u30ab\u30e9\u30e0\u540d|\u30ab\u30e9\u30e0\u8ad6\u7406\u540d|\u30ab\u30e9\u30e0\u7269\u7406\u540d|\u9805\u76ee\u8ad6\u7406\u540d|\u9805\u76ee\u7269\u7406\u540d|\u9805\u76ee\u540d|no\.?|\u756a\u53f7)$/.test(norm);
 }
 
 /**
@@ -232,30 +232,30 @@ export function parseTechnicalSheet(worksheet: XLSX.WorkSheet, config?: SheetCon
       const s = String(row[idx] ?? '').trim().toLowerCase();
       if (!s) continue;
 
-      if (s === 'no.' || s === 'no' || s === '番号') rowBonus += 3;
-      if (s === '型' || s.includes('タイプ') || s.includes('長さ') || s.includes('精度')) rowBonus += 2;
-      if (s.includes('必須') || s === 'pk') rowBonus += 1;
+      if (s === 'no.' || s === 'no' || s === '\u756a\u53f7') rowBonus += 3;
+      if (s === '\u578b' || s.includes('\u30bf\u30a4\u30d7') || s.includes('\u9577\u3055') || s.includes('\u7cbe\u5ea6')) rowBonus += 2;
+      if (s.includes('\u5fc5\u9808') || s === 'pk') rowBonus += 1;
 
       // Ignore table-level metadata headers and index blocks
-      if (s.includes('テーブル') || s.includes('table') || s.includes('index')) {
-        if (s.includes('テーブル') && s.includes('名')) rowBonus -= 20;
+      if (s.includes('\u30c6\u30fc\u30d6\u30eb') || s.includes('table') || s.includes('index')) {
+        if (s.includes('\u30c6\u30fc\u30d6\u30eb') && s.includes('\u540d')) rowBonus -= 20;
         continue;
       }
 
       const isLogicalHdr =
-        (s.includes('論理') && (s.includes('名') || s.includes('カラム') || s.includes('項目'))) ||
-        s === '論理' || s === 'jp' || s === 'japanese' || s === 'logical' || s === '項目名';
+        (s.includes('\u8ad6\u7406') && (s.includes('\u540d') || s.includes('\u30ab\u30e9\u30e0') || s.includes('\u9805\u76ee'))) ||
+        s === '\u8ad6\u7406' || s === 'jp' || s === 'japanese' || s === 'logical' || s === '\u9805\u76ee\u540d';
       const isPhysicalHdr =
-        (s.includes('物理') && (s.includes('名') || s.includes('カラム') || s.includes('項目'))) ||
-        s === '物理' || s === 'en' || s === 'english' || s === 'physical';
+        (s.includes('\u7269\u7406') && (s.includes('\u540d') || s.includes('\u30ab\u30e9\u30e0') || s.includes('\u9805\u76ee'))) ||
+        s === '\u7269\u7406' || s === 'en' || s === 'english' || s === 'physical';
 
       if (isLogicalHdr) {
         logicalCandidates.push(idx);
-        rowBonus += (s.includes('カラム') || s.includes('column') || s.includes('項目')) ? 10 : 4;
+        rowBonus += (s.includes('\u30ab\u30e9\u30e0') || s.includes('column') || s.includes('\u9805\u76ee')) ? 10 : 4;
       }
       if (isPhysicalHdr) {
         physicalCandidates.push(idx);
-        rowBonus += (s.includes('カラム') || s.includes('column') || s.includes('項目')) ? 10 : 4;
+        rowBonus += (s.includes('\u30ab\u30e9\u30e0') || s.includes('column') || s.includes('\u9805\u76ee')) ? 10 : 4;
       }
     }
 
@@ -421,8 +421,8 @@ export function normalizeSheetMetadata(raw: any): SheetMetadata {
 }
 
 function isGenericHeaderLabel(val: string): boolean {
-  const normalized = val.replace(/[\s　]+/g, '').toLowerCase();
-  return /^(論理名|物理名|テーブル論理名|テーブル物理名|論理テーブル名|物理テーブル名|テーブル名|no\.?|番号|項目名)$/.test(normalized);
+  const normalized = val.replace(/[\s\u3000]+/g, '').toLowerCase();
+  return /^(\u8ad6\u7406\u540d|\u7269\u7406\u540d|\u30c6\u30fc\u30d6\u30eb\u8ad6\u7406\u540d|\u30c6\u30fc\u30d6\u30eb\u7269\u7406\u540d|\u8ad6\u7406\u30c6\u30fc\u30d6\u30eb\u540d|\u7269\u7406\u30c6\u30fc\u30d6\u30eb\u540d|\u30c6\u30fc\u30d6\u30eb\u540d|no\.?|\u756a\u53f7|\u9805\u76ee\u540d)$/.test(normalized);
 }
 
 /**
@@ -437,7 +437,25 @@ export function extractSheetMetadata(worksheet: XLSX.WorkSheet, config?: SheetCo
   const getCellValue = (cellAddress: string) => {
     const addr = cellAddress.trim().toUpperCase();
     if (!addr) return '';
-    return getCellText(worksheet[addr]);
+    const direct = getCellText(worksheet[addr]);
+    if (direct) return direct;
+
+    const merges = worksheet['!merges'];
+    if (!Array.isArray(merges) || merges.length === 0) return '';
+
+    const pos = XLSX.utils.decode_cell(addr);
+    for (const merge of merges) {
+      if (
+        pos.r >= merge.s.r &&
+        pos.r <= merge.e.r &&
+        pos.c >= merge.s.c &&
+        pos.c <= merge.e.c
+      ) {
+        const originAddr = XLSX.utils.encode_cell(merge.s);
+        return getCellText(worksheet[originAddr]);
+      }
+    }
+    return '';
   };
 
   const explicitJpCell = config?.jpNameCell ? config.jpNameCell.trim().toUpperCase() : '';
@@ -469,14 +487,16 @@ export function extractSheetMetadata(worksheet: XLSX.WorkSheet, config?: SheetCo
       for (let c = 0; c < row.length; c++) {
         const label = String(row[c] ?? '').trim();
         if (!label) continue;
-        if (label.includes('カラム') || label.includes('項目')) continue;
+        if (label.includes('\u30ab\u30e9\u30e0') || label.includes('\u9805\u76ee')) continue;
 
         const isTableLogicalLabel =
-          (label.includes('テーブル') && label.includes('論理')) ||
-          /^論理(?:テーブル)?名/.test(label);
+          (label.includes('\u30c6\u30fc\u30d6\u30eb') && label.includes('\u8ad6\u7406')) ||
+          /^\u8ad6\u7406(?:\u30c6\u30fc\u30d6\u30eb)?\u540d(?:\u79f0)?/.test(label) ||
+          /^(?:\u30c6\u30fc\u30d6\u30eb|\u8868|\u30a8\u30f3\u30c6\u30a3\u30c6\u30a3)(?:\u548c|\u8ad6\u7406)?\u540d(?:\u79f0)?(?:[\uff08(]\u8ad6\u7406[\uff09)])?/.test(label) ||
+          /^(?:\u65e5\u672c\u8a9e\u540d|\u548c\u540d)$/.test(label);
         const isTablePhysicalLabel =
-          (label.includes('テーブル') && label.includes('物理')) ||
-          /^物理(?:テーブル)?名/.test(label);
+          (label.includes('\u30c6\u30fc\u30d6\u30eb') && label.includes('\u7269\u7406')) ||
+          /^\u7269\u7406(?:\u30c6\u30fc\u30d6\u30eb)?\u540d/.test(label);
 
         if (!isTableLogicalLabel && !isTablePhysicalLabel) continue;
 

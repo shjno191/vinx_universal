@@ -446,4 +446,42 @@ describe('Sheet Parser & Translation Engine', () => {
     expect(normalVi.lookup.get('SYOHIN_CD')).toBe('Ma san pham');
     expect(normalVi.lookup.get('TENPO_CD')).toBe('Ma cua hang');
   });
+
+  it('reads merged Japanese table-name cells, expanded Japanese table labels, and matches compact Kana names', () => {
+    // 1. Merged cell resolution when jpNameCell points inside a merge range
+    const wsMerged = XLSX.utils.aoa_to_sheet([
+      ['\u30c6\u30fc\u30d6\u30eb\u60c5\u5831'],
+      ['\u30e6\u30fc\u30b6\u30fc\u30de\u30b9\u30bf', '', '', 'M_USER']
+    ]);
+    wsMerged['!merges'] = [{ s: { r: 1, c: 0 }, e: { r: 1, c: 2 } }];
+    const mergedMeta = extractSheetMetadata(wsMerged, { jpNameCell: 'B2', enNameCell: 'D2' });
+    expect(mergedMeta.logicalName).toBe('\u30e6\u30fc\u30b6\u30fc\u30de\u30b9\u30bf');
+    expect(mergedMeta.physicalName).toBe('M_USER');
+
+    // Explicit empty cell outside merges still stays empty
+    const emptyExplicit = extractSheetMetadata(wsMerged, { jpNameCell: 'Z9', enNameCell: 'D2' });
+    expect(emptyExplicit.logicalName).toBe('');
+
+    // 2. Expanded Japanese table-name labels in fallback scan
+    const wsLabels = XLSX.utils.aoa_to_sheet([
+      ['\u30c6\u30fc\u30d6\u30eb\u548c\u540d', '\u4ed5\u5165\u5b9f\u7e3e'],
+      ['\u7269\u7406\u540d', 'DT_SHIIRE_JISEKI']
+    ]);
+    const labelMeta = extractSheetMetadata(wsLabels);
+    expect(labelMeta.logicalName).toBe('\u4ed5\u5165\u5b9f\u7e3e');
+    expect(labelMeta.physicalName).toBe('DT_SHIIRE_JISEKI');
+
+    // 3. Kana + separator/parentheses compact matching on Japanese logicalName
+    const matchRes = matchSheetCandidate(
+      {
+        name: 'M_USER',
+        logicalName: '\u30e6\u30fc\u30b6\u30fc\uff08\u30de\u30b9\u30bf\uff09',
+        physicalName: 'M_USER',
+        fileName: '01.\u30de\u30b9\u30bf.xlsx'
+      },
+      parseSearchQuery('\u3086\u30fc\u3056\u30fc\u307e\u3059\u305f')
+    );
+    expect(matchRes.matched).toBe(true);
+    expect(matchRes.score).toBeGreaterThanOrEqual(70);
+  });
 });

@@ -60,13 +60,13 @@ export function toHiragana(input: string): string {
 }
 
 /**
- * Strips Vietnamese diacritics and maps đ/Đ to d after NFKC normalization.
+ * Strips Vietnamese diacritics and maps d-with-stroke (\u0111/\u0110) to d after NFKC normalization.
  */
 export function stripVietnameseDiacritics(input: string): string {
   return normalizeSearchText(input)
     .normalize('NFD')
     .replace(COMBINING_MARKS_REGEX, '')
-    .replace(/đ/g, 'd');
+    .replace(/\u0111/g, 'd');
 }
 
 /**
@@ -207,6 +207,14 @@ export function scoreTermAgainstText(
     if (compactText === compactTerm) return 82;
     if (compactText.startsWith(compactTerm)) return 70;
     if (compactText.includes(compactTerm)) return 45;
+
+    if (foldKana) {
+      const compactKanaText = toHiragana(compactText);
+      const compactKanaTerm = toHiragana(compactTerm);
+      if (compactKanaText === compactKanaTerm) return 80;
+      if (compactKanaText.startsWith(compactKanaTerm)) return 68;
+      if (compactKanaText.includes(compactKanaTerm)) return 44;
+    }
   }
 
   if (allowFuzzy && /^[a-z0-9]+$/.test(compactTerm) && isOrderedSubsequence(compactText, compactTerm)) {
@@ -488,7 +496,7 @@ function foldClusterForHighlight(cluster: string): string {
   return kanaFolded
     .normalize('NFD')
     .replace(COMBINING_MARKS_REGEX, '')
-    .replace(/đ/g, 'd');
+    .replace(/\u0111/g, 'd');
 }
 
 function buildNormalizedSpans(text: string): { normStr: string; spans: CharSpan[] } {

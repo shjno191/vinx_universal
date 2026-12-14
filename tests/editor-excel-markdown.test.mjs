@@ -34,7 +34,7 @@ describe('Editor Excel Mode & Markdown Conversion', () => {
     );
   });
 
-  it('detects tabular text and converts Excel/CSV grids into aligned Markdown tables', () => {
+  it('detects tabular text and converts Excel/CSV grids into compact Markdown tables', () => {
     const tsv = 'Code\tName\tPrice\nA01\tItem|One\t100\nB02\t"Multi\nLine"\t200';
     expect(isTabularText(tsv)).toBe(true);
 
@@ -45,10 +45,35 @@ describe('Editor Excel Mode & Markdown Conversion', () => {
       language: 'boi-script',
     });
 
-    expect(md).toContain('| Code | Name          | Price |');
-    expect(md).toContain('| ---- | ------------- | ----- |');
-    expect(md).toContain('| A01  | Item\\|One     | 100   |');
-    expect(md).toContain('| B02  | Multi<br>Line | 200   |');
+    expect(md).toBe(
+      [
+        '| Code | Name | Price |',
+        '| --- | --- | --- |',
+        '| A01 | Item\\|One | 100 |',
+        '| B02 | Multi<br>Line | 200 |',
+      ].join('\n')
+    );
+  });
+
+  it('compacts excess spaces (including full-width) and drops empty rows and columns in Excel-to-MD', () => {
+    const tsvWithSpaces = [
+      '\u3000Code\u3000\t  \t  Name   Detail  \t   ',
+      '   \t   \t   \t   ',
+      ' A01 \t \u00A0 \t"  First   Line  \n\n  Second\u3000\u3000Line  "\t ',
+    ].join('\n');
+
+    const md = convertContentToMarkdown({
+      text: tsvWithSpaces,
+      isExcelMode: true,
+    });
+
+    expect(md).toBe(
+      [
+        '| Code | Name Detail |',
+        '| --- | --- |',
+        '| A01 | First Line<br>Second Line |',
+      ].join('\n')
+    );
   });
 
   it('converts code and plain text files into readable Markdown', () => {
@@ -64,7 +89,7 @@ describe('Editor Excel Mode & Markdown Conversion', () => {
       ['Col1', 'Col2'],
       ['V1', 'V2'],
     ]);
-    expect(gridMd).toBe('| Col1 | Col2 |\n| ---- | ---- |\n| V1   | V2   |');
+    expect(gridMd).toBe('| Col1 | Col2 |\n| --- | --- |\n| V1 | V2 |');
   });
 
   it('starts data at Column A for Markdown pipe tables and leading-tab text, and extracts selected columns as TSV', () => {

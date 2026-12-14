@@ -1,8 +1,4 @@
-import {
-  detectDelimiter,
-  getStringVisualWidth,
-  padVisualEnd,
-} from './csv-helper';
+import { detectDelimiter } from './csv-helper';
 
 export const SUPPORTED_ENCODINGS = [
   'UTF-8',
@@ -280,17 +276,26 @@ export function isTabularText(text: string): boolean {
 }
 
 /**
- * Escapes Markdown table cell content.
+ * Cleans excess whitespace (spaces, tabs, non-breaking & full-width spaces)
+ * and escapes Markdown table cell content.
  */
 function formatMarkdownCell(value: string): string {
-  return (value ?? '')
-    .replace(/\r?\n/g, '<br>')
-    .replace(/\|/g, '\\|')
-    .trim();
+  const lines = (value ?? '')
+    .replace(/\r\n|\r/g, '\n')
+    .split('\n')
+    .map((line) =>
+      line
+        .replace(/^[ \t\u00A0\u3000]+|[ \t\u00A0\u3000]+$/g, '')
+        .replace(/[ \t\u00A0\u3000]+/g, ' ')
+    )
+    .filter((line) => line.length > 0);
+
+  return lines.join('<br>').replace(/\|/g, '\\|');
 }
 
 /**
- * Converts a 2D table grid into a clean, visually aligned GitHub-Flavored Markdown table.
+ * Converts a 2D table grid into a compact GitHub-Flavored Markdown table,
+ * dropping completely empty rows and columns and omitting extra padding spaces.
  */
 export function gridToMarkdownTable(rows: string[][]): string {
   if (rows.length === 0) return '';
@@ -298,28 +303,36 @@ export function gridToMarkdownTable(rows: string[][]): string {
   const maxCols = rows.reduce((max, r) => Math.max(max, r.length), 0);
   if (maxCols === 0) return '';
 
-  const normalizedRows = rows.map((r) => {
-    const out: string[] = [];
-    for (let c = 0; c < maxCols; c++) {
-      out.push(formatMarkdownCell(r[c] ?? ''));
+  const cleanedRows = rows
+    .map((r) => {
+      const out: string[] = [];
+      for (let c = 0; c < maxCols; c++) {
+        out.push(formatMarkdownCell(r[c] ?? ''));
+      }
+      return out;
+    })
+    .filter((r) => r.some((cell) => cell !== ''));
+
+  if (cleanedRows.length === 0) return '';
+
+  const nonEmptyColIndices: number[] = [];
+  for (let c = 0; c < maxCols; c++) {
+    if (cleanedRows.some((r) => r[c] !== '')) {
+      nonEmptyColIndices.push(c);
     }
-    return out;
-  });
+  }
 
-  const colWidths = Array.from({ length: maxCols }, (_, colIdx) => {
-    let maxW = 3; // minimum '---'
-    for (const row of normalizedRows) {
-      maxW = Math.max(maxW, getStringVisualWidth(row[colIdx] || ''));
-    }
-    return maxW;
-  });
+  if (nonEmptyColIndices.length === 0) return '';
 
-  const renderRow = (cells: string[]) =>
-    `| ${cells.map((cell, idx) => padVisualEnd(cell, colWidths[idx])).join(' | ')} |`;
+  const compactedRows = cleanedRows.map((r) =>
+    nonEmptyColIndices.map((c) => r[c])
+  );
 
-  const headerLine = renderRow(normalizedRows[0]);
-  const separatorLine = `| ${colWidths.map((w) => '-'.repeat(w)).join(' | ')} |`;
-  const bodyLines = normalizedRows.slice(1).map(renderRow);
+  const renderRow = (cells: string[]) => `| ${cells.join(' | ')} |`;
+
+  const headerLine = renderRow(compactedRows[0]);
+  const separatorLine = `| ${Array(nonEmptyColIndices.length).fill('---').join(' | ')} |`;
+  const bodyLines = compactedRows.slice(1).map(renderRow);
 
   return [headerLine, separatorLine, ...bodyLines].join('\n');
 }

@@ -34,6 +34,17 @@ describe('convert-file-helper', () => {
     );
   });
 
+  it('strips empty rows/columns and collapses excess spaces in convertRowsToMarkdown', () => {
+    const rows = [
+      ['  \u3000Header\u00A0A  ', '   ', 'Header   B\u3000'],
+      ['\u3000', '', '  '],
+      [' val   1 ', '\u00A0', ' line1  \n\n  \u3000line2\u3000 '],
+    ];
+    expect(convertRowsToMarkdown(rows)).toBe(
+      ['| Header A | Header B |', '| --- | --- |', '| val 1 | line1<br>line2 |'].join('\n')
+    );
+  });
+
   it('converts rows to RFC-4180 CSV', () => {
     const rows = [
       ['Name', 'Note'],

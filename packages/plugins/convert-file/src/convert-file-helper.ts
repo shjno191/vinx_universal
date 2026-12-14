@@ -124,31 +124,59 @@ export function parseExcelWorkbook(data: Uint8Array): ExcelSheetData[] {
 }
 
 function escapeMarkdownCell(value: string): string {
-  return value
-    .replace(/\r\n|\r|\n/g, '<br>')
-    .replace(/\|/g, '\\|');
+  const lines = (value ?? '')
+    .replace(/\r\n|\r/g, '\n')
+    .split('\n')
+    .map((line) =>
+      line
+        .replace(/^[ \t\u00A0\u3000]+|[ \t\u00A0\u3000]+$/g, '')
+        .replace(/[ \t\u00A0\u3000]+/g, ' ')
+    )
+    .filter((line) => line.length > 0);
+
+  return lines.join('<br>').replace(/\|/g, '\\|');
 }
 
 /**
- * Converts a 2D string array into a GitHub-Flavored Markdown table.
+ * Converts a 2D string array into a compact GitHub-Flavored Markdown table,
+ * dropping completely empty rows/columns and trimming excess whitespace.
  */
 export function convertRowsToMarkdown(rows: string[][]): string {
   if (!rows || rows.length === 0) return '';
 
-  const colCount = rows.reduce((max, row) => Math.max(max, row.length), 0);
-  if (colCount === 0) return '';
+  const maxCols = rows.reduce((max, row) => Math.max(max, row.length), 0);
+  if (maxCols === 0) return '';
 
-  const formatRow = (row: string[]) => {
-    const cells: string[] = [];
-    for (let c = 0; c < colCount; c++) {
-      cells.push(escapeMarkdownCell(row[c] ?? ''));
+  const cleanedRows = rows
+    .map((row) => {
+      const cells: string[] = [];
+      for (let c = 0; c < maxCols; c++) {
+        cells.push(escapeMarkdownCell(row[c] ?? ''));
+      }
+      return cells;
+    })
+    .filter((row) => row.some((cell) => cell !== ''));
+
+  if (cleanedRows.length === 0) return '';
+
+  const nonEmptyColIndices: number[] = [];
+  for (let c = 0; c < maxCols; c++) {
+    if (cleanedRows.some((row) => row[c] !== '')) {
+      nonEmptyColIndices.push(c);
     }
-    return `| ${cells.join(' | ')} |`;
-  };
+  }
 
-  const headerLine = formatRow(rows[0]);
-  const separatorLine = `| ${Array(colCount).fill('---').join(' | ')} |`;
-  const bodyLines = rows.slice(1).map(formatRow);
+  if (nonEmptyColIndices.length === 0) return '';
+
+  const compactedRows = cleanedRows.map((row) =>
+    nonEmptyColIndices.map((c) => row[c])
+  );
+
+  const formatRow = (row: string[]) => `| ${row.join(' | ')} |`;
+
+  const headerLine = formatRow(compactedRows[0]);
+  const separatorLine = `| ${Array(nonEmptyColIndices.length).fill('---').join(' | ')} |`;
+  const bodyLines = compactedRows.slice(1).map(formatRow);
 
   return [headerLine, separatorLine, ...bodyLines].join('\n');
 }

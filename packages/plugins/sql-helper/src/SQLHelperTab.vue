@@ -1,6 +1,12 @@
 <script setup lang="ts">
-import { ref, computed, watch, onMounted, nextTick } from 'vue';
-import { activeTab, theme as globalTheme, Icons } from '@vinx/sdk';
+import { ref, computed, watch, onMounted, onUnmounted, nextTick } from 'vue';
+import {
+  activeTab,
+  theme as globalTheme,
+  Icons,
+  pendingSqlHelperLogPath,
+  consumeSqlHelperLogPath,
+} from '@vinx/sdk';
 import { useSQLHelper } from './useSQLHelper';
 import {
   formatSqlInEditor,
@@ -42,6 +48,23 @@ const resetAll = () => {
   clearAllExtractions();
   searchIdsInput.value = '';
 };
+
+const consumeDroppedSqlLog = async () => {
+  const droppedPath = consumeSqlHelperLogPath();
+  if (!droppedPath) return;
+  activeSubTab.value = 'log';
+  logPath.value = droppedPath;
+  await loadFromFile();
+};
+
+watch(
+  pendingSqlHelperLogPath,
+  async (droppedPath) => {
+    if (!droppedPath) return;
+    await consumeDroppedSqlLog();
+  },
+  { immediate: true }
+);
 
 const handleGetSqlByIds = () => {
   if (!searchIdsInput.value.trim()) return;
@@ -207,10 +230,20 @@ watch([logContent, activeTab], () => {
   updateDisplayHtml();
 }, { immediate: true });
 
+const handleSqlDropEvent = () => {
+  void consumeDroppedSqlLog();
+};
+
 onMounted(() => {
+  window.addEventListener('vinx:sql-drop-log', handleSqlDropEvent);
   if (activeTab.value === 'SQL-Helper') {
     updateDisplayHtml();
   }
+  void consumeDroppedSqlLog();
+});
+
+onUnmounted(() => {
+  window.removeEventListener('vinx:sql-drop-log', handleSqlDropEvent);
 });
 </script>
 
@@ -336,14 +369,14 @@ onMounted(() => {
 
           <div v-else class="empty-log-overlay" @click="pasteFromClipboard">
             <div class="empty-log-box">
-              <span class="empty-log-icon">?</span>
+              <span class="empty-log-icon" v-html="Icons.File"></span>
               <span class="empty-log-title">Paste your log here (Ctrl+V) or click Open Log</span>
               <span class="empty-log-sub">IDs will be formatted as clickable links to extract SQL</span>
             </div>
           </div>
           
           <div v-if="isLogTooLarge" class="log-warning-overlay">
-            ?? Large log loaded (>200KB). Showing raw text for performance.
+            [!] Large log loaded (>200KB). Showing raw text for performance.
           </div>
         </div>
       </div>
@@ -381,7 +414,7 @@ onMounted(() => {
         </div>
         <div class="extraction-list">
           <div v-if="extractions.length === 0" class="empty-extractions">
-            <div class="empty-icon">?</div>
+            <div class="empty-icon" v-html="Icons.Search"></div>
             <div class="empty-title">No SQL Extracted Yet</div>
             <div class="empty-desc">Click any highlighted ID link in the log to extract and format its SQL query.</div>
           </div>
@@ -389,7 +422,7 @@ onMounted(() => {
           <div v-for="(ext, i) in extractions" :key="i" class="extraction-unit glass">
             <div class="unit-header">
               <div class="extraction-id-badge">
-                <span class="badge-bolt">?</span>
+                <span class="badge-bolt">#</span>
                 <span class="badge-text" :title="ext.searchId">{{ ext.searchId }}</span>
               </div>
               <div class="unit-actions">

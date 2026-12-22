@@ -125,6 +125,7 @@ export function parseExcelWorkbook(data: Uint8Array): ExcelSheetData[] {
 
 function escapeMarkdownCell(value: string): string {
   const lines = (value ?? '')
+    .replace(/[\u200B-\u200D\u2060\uFEFF]/g, '')
     .replace(/\r\n|\r/g, '\n')
     .split('\n')
     .map((line) =>
@@ -137,9 +138,17 @@ function escapeMarkdownCell(value: string): string {
   return lines.join('<br>').replace(/\|/g, '\\|');
 }
 
+function trimTrailingEmptyCells(cells: string[]): string[] {
+  let end = cells.length;
+  while (end > 1 && cells[end - 1] === '') {
+    end--;
+  }
+  return cells.slice(0, end);
+}
+
 /**
  * Converts a 2D string array into a compact GitHub-Flavored Markdown table,
- * dropping completely empty rows/columns and trimming excess whitespace.
+ * dropping completely empty rows/columns and trimming trailing empty cells per row.
  */
 export function convertRowsToMarkdown(rows: string[][]): string {
   if (!rows || rows.length === 0) return '';
@@ -174,9 +183,12 @@ export function convertRowsToMarkdown(rows: string[][]): string {
 
   const formatRow = (row: string[]) => `| ${row.join(' | ')} |`;
 
-  const headerLine = formatRow(compactedRows[0]);
-  const separatorLine = `| ${Array(nonEmptyColIndices.length).fill('---').join(' | ')} |`;
-  const bodyLines = compactedRows.slice(1).map(formatRow);
+  const headerCells = trimTrailingEmptyCells(compactedRows[0]);
+  const headerLine = formatRow(headerCells);
+  const separatorLine = `| ${Array(headerCells.length).fill('---').join(' | ')} |`;
+  const bodyLines = compactedRows
+    .slice(1)
+    .map((row) => formatRow(trimTrailingEmptyCells(row)));
 
   return [headerLine, separatorLine, ...bodyLines].join('\n');
 }

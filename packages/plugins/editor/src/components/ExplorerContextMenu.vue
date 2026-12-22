@@ -65,7 +65,7 @@ const handleHide = () => {
   if (activeContextMenu.value) {
     const node = activeContextMenu.value.node;
     
-    // Nếu node đang chuột phải nằm trong danh sách đang chọn, thì ẩn hết
+    // If right-clicked node is in the current selection, hide all selected nodes
     if (selectedExplorerPaths.value.has(node.path)) {
       selectedExplorerPaths.value.forEach((p: string) => {
         if (!hiddenExplorerPaths.value.includes(p)) {
@@ -73,7 +73,7 @@ const handleHide = () => {
         }
       });
     } else {
-      // Nếu không thì chỉ ẩn 1 mình nó
+      // Otherwise hide only the right-clicked node
       if (!hiddenExplorerPaths.value.includes(node.path)) {
         hiddenExplorerPaths.value.push(node.path);
       }

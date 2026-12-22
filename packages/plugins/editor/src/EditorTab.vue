@@ -3,25 +3,17 @@ import { ref, computed, onMounted, onUnmounted, watch, nextTick } from 'vue';
 import * as monaco from 'monaco-editor';
 import { VueMonacoEditor, VueMonacoDiffEditor, loader } from '@guolao/vue-monaco-editor';
 
-// Th?ng nh?t instance Monaco ?? c?c ng?n ng?/theme ?? ??ng k? c? hi?u l?c
+// Unify Monaco instance so registered languages and themes take effect
 loader.config({ monaco });
 
 import { open } from '@tauri-apps/plugin-dialog';
 import { invoke } from '@tauri-apps/api/core';
-import { getCurrentWebviewWindow } from '@tauri-apps/api/webviewWindow';
 
 // Composables & Utils
 import { useEditorTabs, type Tab } from './composables/useEditorTabs';
 import { useExplorer } from './composables/useExplorer';
 import { useEditorFeatures } from './composables/useEditorFeatures';
 import { useGit } from '@vinx/sdk';
-import { 
-  detectDelimiter,
-  alignCsv,
-  compactCsv,
-  isCsvAligned,
-  generateRainbowDecorations
-} from './utils/csv-helper';
 import {
   SUPPORTED_ENCODINGS,
   getExcelColumnLabel,
@@ -40,6 +32,11 @@ import {
   type EditorSearchMatch,
   type SearchInFilesResponse
 } from './utils/editor-search-helper';
+import {
+  LARGE_PASTE_THRESHOLD,
+  formatPasteSize,
+  runChunkedPaste
+} from './utils/large-paste-helper';
 import { findJavaDefinitionInText } from './utils/java-definition-helper';
 
 // Sub-components
@@ -69,6 +66,9 @@ import {
   useFileSystem,
   useClipboard,
   requestNavigateTab,
+  pendingEditorDropPaths,
+  consumeEditorDropPaths,
+  enqueueSqlHelperLogPath,
   translateInput,
   extractFunctionsFromContent,
   getCurrentFunctionAtCursor,
@@ -625,109 +625,6 @@ const handleFormat = (pane: 'left' | 'right') => {
     }
 };
 
-// --- CSV Formatting & Rainbow Highlighting ---
-const activeCsvMode = ref<Record<'left' | 'right', boolean>>({ left: false, right: false });
-const csvDecorations = { left: [] as string[], right: [] as string[] };
-const csvDebounceTimers = { left: null as any, right: null as any };
-
-const updateCsvDecorations = (pane: 'left' | 'right') => {
-  const editor = editors[pane];
-  if (!editor) return;
-  const model = editor.getModel();
-  if (!model) return;
-
-  if (!activeCsvMode.value[pane]) {
-    if (csvDecorations[pane].length > 0) {
-      csvDecorations[pane] = editor.deltaDecorations(csvDecorations[pane], []);
-    }
-    return;
-  }
-
-  const text = model.getValue();
-  if (!text.trim()) {
-    csvDecorations[pane] = editor.deltaDecorations(csvDecorations[pane], []);
-    return;
-  }
-
-  const delimiter = detectDelimiter(text);
-  const newDecors = generateRainbowDecorations(model, delimiter, monaco);
-  csvDecorations[pane] = editor.deltaDecorations(csvDecorations[pane], newDecors);
-};
-
-const isLeftJava = computed(() => {
-  const tab = activeTabLeft.value;
-  if (!tab) return false;
-  return tab.language === 'java' || tab.name.endsWith('.java') || tab.path?.endsWith('.java') || false;
-});
-
-const isRightJava = computed(() => {
-  const tab = activeTabRight.value;
-  if (!tab) return false;
-  return tab.language === 'java' || tab.name.endsWith('.java') || tab.path?.endsWith('.java') || false;
-});
-
-const handleFormatCsv = (pane: 'left' | 'right') => {
-  if (pane === 'left' && isLeftJava.value) return;
-  if (pane === 'right' && isRightJava.value) return;
-
-  const editor = editors[pane];
-  if (!editor) return;
-  const model = editor.getModel();
-  if (!model) return;
-
-  const curTab = pane === 'left' ? activeTabLeft.value : activeTabRight.value;
-  if (curTab && (curTab.language === 'java' || curTab.name.endsWith('.java') || curTab.path?.endsWith('.java'))) {
-    return;
-  }
-
-  const text = model.getValue();
-  if (!text.trim()) return;
-
-  const delimiter = detectDelimiter(text);
-  const isCurrentlyFormatted = Boolean(
-    curTab?.isCsvFormatted || activeCsvMode.value[pane] || isCsvAligned(text, delimiter)
-  );
-
-  const fullRange = model.getFullModelRange();
-
-  if (isCurrentlyFormatted) {
-    // Revert to initial raw format
-    let rawText: string;
-    if (curTab?.rawCsvContent !== undefined) {
-      const currentCompacted = compactCsv(text, delimiter).text;
-      const savedCompacted = compactCsv(curTab.rawCsvContent, delimiter).text;
-      // Restore exact original raw string if cell values haven't been modified, otherwise compact current edits
-      rawText = currentCompacted === savedCompacted ? curTab.rawCsvContent : currentCompacted;
-    } else {
-      rawText = compactCsv(text, delimiter).text;
-    }
-
-    if (curTab) {
-      curTab.isCsvFormatted = false;
-      curTab.rawCsvContent = undefined;
-      curTab.content = rawText;
-    }
-    activeCsvMode.value[pane] = false;
-    editor.executeEdits('format-csv', [{ range: fullRange, text: rawText, forceMoveMarkers: true }]);
-    nextTick(() => {
-      updateCsvDecorations(pane);
-    });
-  } else {
-    // Format / align CSV columns and enable rainbow highlighting
-    const aligned = alignCsv(text, delimiter).text;
-    if (curTab) {
-      curTab.rawCsvContent = text;
-      curTab.isCsvFormatted = true;
-      curTab.content = aligned;
-    }
-    activeCsvMode.value[pane] = true;
-    editor.executeEdits('format-csv', [{ range: fullRange, text: aligned, forceMoveMarkers: true }]);
-    nextTick(() => {
-      updateCsvDecorations(pane);
-    });
-  }
-};
-
 // --- Footer Cursor, Encoding & Excel / Markdown Modes ---
 const cursorPosition = ref<{ line: number; column: number }>({ line: 1, column: 1 });
 const showEncodingModal = ref(false);
@@ -1264,10 +1161,6 @@ const toggleExcelMode = (pane: 'left' | 'right') => {
   selectedExcelCols.value[pane] = new Set<number>();
   lastSelectedExcelCol[pane] = null;
   if (tab.isExcelMode) {
-    activeCsvMode.value[pane] = false;
-    if (editors[pane] && csvDecorations[pane].length > 0) {
-      csvDecorations[pane] = editors[pane].deltaDecorations(csvDecorations[pane], []);
-    }
     nextTick(() => excelViewRefs[pane]?.focus());
     showEditorToast('Excel mode enabled (paste from Excel with Ctrl+V)', 'info');
   } else {
@@ -1344,6 +1237,96 @@ const applyPastedExcelText = (
   tab.isModified = true;
 };
 
+const largePasteState = ref<{
+  visible: boolean;
+  percent: number;
+  processedLabel: string;
+  totalLabel: string;
+  modeLabel: string;
+}>({
+  visible: false,
+  percent: 0,
+  processedLabel: '0 chars',
+  totalLabel: '0 chars',
+  modeLabel: 'Text Editor'
+});
+let largePasteCancelRequested = false;
+
+const cancelLargePaste = () => {
+  largePasteCancelRequested = true;
+};
+
+const runLargePasteWithModal = async (
+  rawText: string,
+  modeLabel: string,
+  onCommit: (finalText: string) => void
+) => {
+  largePasteCancelRequested = false;
+  largePasteState.value = {
+    visible: true,
+    percent: 0,
+    processedLabel: '0 chars',
+    totalLabel: formatPasteSize(rawText.length),
+    modeLabel
+  };
+
+  try {
+    const result = await runChunkedPaste({
+      text: rawText,
+      onProgress: (info) => {
+        largePasteState.value.percent = info.percent;
+        largePasteState.value.processedLabel = formatPasteSize(info.processedChars);
+      },
+      isCancelled: () => largePasteCancelRequested
+    });
+
+    if (result.cancelled) {
+      showEditorToast('Paste cancelled', 'warn');
+      return;
+    }
+
+    onCommit(result.text);
+    showEditorToast(`Pasted ${formatPasteSize(result.text.length)} successfully`, 'success');
+  } finally {
+    largePasteState.value.visible = false;
+  }
+};
+
+const handleMonacoPasteCapture = (e: ClipboardEvent, pane: 'left' | 'right') => {
+  const pasted = e.clipboardData?.getData('text/plain') || '';
+  if (!pasted || pasted.length < LARGE_PASTE_THRESHOLD) return;
+
+  const tab = getTabByPane(pane);
+  if (!tab || tab.isDiff || tab.isExcelMode) return;
+
+  e.preventDefault();
+  e.stopPropagation();
+
+  const editor = editors[pane];
+  const model = editor?.getModel?.();
+  const selection = editor?.getSelection?.();
+
+  void runLargePasteWithModal(pasted, 'Text Editor', (finalText) => {
+    if (editor && model && selection) {
+      const startOffset = model.getOffsetAt(selection.getStartPosition());
+      const endOffset = model.getOffsetAt(selection.getEndPosition());
+      const currentValue = model.getValue();
+      const nextValue =
+        currentValue.slice(0, startOffset) + finalText + currentValue.slice(endOffset);
+      tab.content = nextValue;
+      tab.isModified = true;
+      nextTick(() => {
+        const endPos = model.getPositionAt(startOffset + finalText.length);
+        editor.setPosition(endPos);
+        editor.revealPositionInCenterIfOutsideViewport(endPos);
+      });
+    } else {
+      tab.content = (tab.content || '') + finalText;
+      tab.isModified = true;
+    }
+  });
+};
+
 const handleExcelPaste = (
   e: ClipboardEvent,
   pane: 'left' | 'right',
@@ -1357,13 +1340,21 @@ const handleExcelPaste = (
   if (!pasted) return;
 
   const isMultiCell = pasted.includes('\t') || /\r?\n/.test(pasted.replace(/\r?\n$/, ''));
-  if (isCellInput && !isMultiCell) {
+  if (isCellInput && !isMultiCell && pasted.length < LARGE_PASTE_THRESHOLD) {
     // Allow normal single-cell text paste
     return;
   }
 
   e.preventDefault();
   e.stopPropagation();
+
+  if (pasted.length >= LARGE_PASTE_THRESHOLD) {
+    void runLargePasteWithModal(pasted, 'Excel Table', (finalText) => {
+      applyPastedExcelText(tab, finalText, startRow, startCol, isCellInput);
+    });
+    return;
+  }
+
   applyPastedExcelText(tab, pasted, startRow, startCol, isCellInput);
   showEditorToast('Pasted Excel table data', 'success');
 };
@@ -1376,6 +1367,14 @@ const pasteClipboardToExcel = async (pane: 'left' | 'right') => {
     showEditorToast('Clipboard is empty', 'warn');
     return;
   }
+
+  if (text.length >= LARGE_PASTE_THRESHOLD) {
+    await runLargePasteWithModal(text, 'Excel Table', (finalText) => {
+      applyPastedExcelText(tab, finalText, 0, 0, false);
+    });
+    return;
+  }
+
   applyPastedExcelText(tab, text, 0, 0, false);
   showEditorToast('Pasted Excel data from clipboard', 'success');
 };
@@ -1429,6 +1428,22 @@ const copyExcelAsTsv = async (pane: 'left' | 'right') => {
 const handleConvertToMarkdown = (pane: 'left' | 'right') => {
   const tab = getTabByPane(pane);
   if (!tab || tab.isDiff) return;
+
+  if (tab.preMarkdownSnapshot) {
+    const snap = tab.preMarkdownSnapshot;
+    tab.content = snap.content;
+    tab.language = snap.language;
+    tab.isExcelMode = snap.isExcelMode;
+    tab.isModified = snap.isModified;
+    tab.preMarkdownSnapshot = undefined;
+
+    if (tab.isExcelMode) {
+      nextTick(() => excelViewRefs[pane]?.focus());
+    }
+    showEditorToast('Reverted from Markdown to original', 'info');
+    return;
+  }
+
   if (!tab.content.trim()) {
     showEditorToast('Nothing to convert to Markdown', 'warn');
     return;
@@ -1441,81 +1456,19 @@ const handleConvertToMarkdown = (pane: 'left' | 'right') => {
     language: tab.language
   });
 
+  tab.preMarkdownSnapshot = {
+    content: tab.content,
+    language: tab.language,
+    isExcelMode: Boolean(tab.isExcelMode),
+    isModified: Boolean(tab.isModified)
+  };
   tab.isExcelMode = false;
-  tab.isCsvFormatted = false;
-  tab.rawCsvContent = undefined;
-  activeCsvMode.value[pane] = false;
   tab.content = md;
   tab.language = 'markdown';
   tab.isModified = true;
 
-  if (editors[pane] && csvDecorations[pane].length > 0) {
-    csvDecorations[pane] = editors[pane].deltaDecorations(csvDecorations[pane], []);
-  }
-  showEditorToast('Converted to Markdown (.md)', 'success');
+  showEditorToast('Converted to Markdown (.md) - click MD again to revert', 'success');
 };
-
-watch(activeTabLeft, (newTab) => {
-  if (newTab) {
-    const isJava = newTab.language === 'java' || newTab.name.endsWith('.java') || newTab.path?.endsWith('.java');
-    if (isJava) {
-      activeCsvMode.value.left = false;
-      if (editors.left) {
-        csvDecorations.left = editors.left.deltaDecorations(csvDecorations.left, []);
-      }
-      return;
-    }
-
-    if (newTab.isCsvFormatted !== undefined) {
-      activeCsvMode.value.left = newTab.isCsvFormatted;
-      nextTick(() => updateCsvDecorations('left'));
-      return;
-    }
-
-    const isCsv = newTab.language === 'csv' || newTab.name.endsWith('.csv') || newTab.name.endsWith('.tsv') || newTab.path?.endsWith('.csv');
-    activeCsvMode.value.left = isCsv;
-    if (isCsv && newTab.content) {
-      const delim = detectDelimiter(newTab.content);
-      if (!isCsvAligned(newTab.content, delim)) {
-        newTab.rawCsvContent = newTab.content;
-        newTab.content = alignCsv(newTab.content, delim).text;
-      }
-      newTab.isCsvFormatted = true;
-    }
-    nextTick(() => updateCsvDecorations('left'));
-  }
-}, { immediate: true });
-
-watch(activeTabRight, (newTab) => {
-  if (newTab) {
-    const isJava = newTab.language === 'java' || newTab.name.endsWith('.java') || newTab.path?.endsWith('.java');
-    if (isJava) {
-      activeCsvMode.value.right = false;
-      if (editors.right) {
-        csvDecorations.right = editors.right.deltaDecorations(csvDecorations.right, []);
-      }
-      return;
-    }
-
-    if (newTab.isCsvFormatted !== undefined) {
-      activeCsvMode.value.right = newTab.isCsvFormatted;
-      nextTick(() => updateCsvDecorations('right'));
-      return;
-    }
-
-    const isCsv = newTab.language === 'csv' || newTab.name.endsWith('.csv') || newTab.name.endsWith('.tsv') || newTab.path?.endsWith('.csv');
-    activeCsvMode.value.right = isCsv;
-    if (isCsv && newTab.content) {
-      const delim = detectDelimiter(newTab.content);
-      if (!isCsvAligned(newTab.content, delim)) {
-        newTab.rawCsvContent = newTab.content;
-        newTab.content = alignCsv(newTab.content, delim).text;
-      }
-      newTab.isCsvFormatted = true;
-    }
-    nextTick(() => updateCsvDecorations('right'));
-  }
-}, { immediate: true });
 
 
 
@@ -1576,34 +1529,12 @@ const handleEditorMount = (editor: any, pane: 'left' | 'right') => {
   });
 
   editor.onDidChangeModelContent(() => {
-    if (activeCsvMode.value[pane]) {
-      clearTimeout(csvDebounceTimers[pane]);
-      csvDebounceTimers[pane] = setTimeout(() => {
-        updateCsvDecorations(pane);
-      }, 200);
-    }
-
     if (!editor.hasTextFocus()) return; // Ignore programmatic changes like tab switching
 
     const curTab = pane === 'left' ? activeTabLeft.value : activeTabRight.value;
     if (curTab && curTab.isTemp) {
       curTab.isTemp = false;
     }
-  });
-
-  editor.onDidChangeModel(() => {
-    const curTab = pane === 'left' ? activeTabLeft.value : activeTabRight.value;
-    if (curTab) {
-      if (curTab.isCsvFormatted !== undefined) {
-        activeCsvMode.value[pane] = curTab.isCsvFormatted;
-      } else {
-        const isCsv = curTab.language === 'csv' || curTab.name.endsWith('.csv') || curTab.name.endsWith('.tsv') || curTab.path?.endsWith('.csv');
-        activeCsvMode.value[pane] = isCsv;
-      }
-    }
-    nextTick(() => {
-      updateCsvDecorations(pane);
-    });
   });
 
   editor.onDidScrollChange((e: any) => {
@@ -1624,14 +1555,6 @@ const handleEditorMount = (editor: any, pane: 'left' | 'right') => {
     }
   });
 
-  const initialTab = pane === 'left' ? activeTabLeft.value : activeTabRight.value;
-  if (initialTab) {
-    const isCsv = initialTab.language === 'csv' || initialTab.name.endsWith('.csv') || initialTab.name.endsWith('.tsv');
-    if (isCsv) {
-      activeCsvMode.value[pane] = true;
-      nextTick(() => updateCsvDecorations(pane));
-    }
-  }
 };
 
 const handleSave = async () => {
@@ -1851,7 +1774,7 @@ const handleKeyDown = (e: KeyboardEvent) => {
 
   const shortcuts = globalShortcuts.value;
 
-  // Ctrl+Up / Ctrl+Left ? Navigate Up (jump to function definition or usages)
+  // Ctrl+Up / Ctrl+Left -> Navigate Up (jump to function definition or usages)
   if (
     matchShortcut(e, shortcuts.jump_function || 'ctrl+arrowup') ||
     matchShortcut(e, 'ctrl+up') ||
@@ -1866,7 +1789,7 @@ const handleKeyDown = (e: KeyboardEvent) => {
     return;
   }
 
-  // Ctrl+Down ? Navigate Back (go back to previous cursor position)
+  // Ctrl+Down -> Navigate Back (go back to previous cursor position)
   if (
     matchShortcut(e, shortcuts.nav_back || 'ctrl+arrowdown') ||
     matchShortcut(e, 'ctrl+down')
@@ -1879,7 +1802,7 @@ const handleKeyDown = (e: KeyboardEvent) => {
     return;
   }
 
-  // Ctrl+Right ? Navigate Into Function (jump into function call definition)
+  // Ctrl+Right -> Navigate Into Function (jump into function call definition)
   if (matchShortcut(e, shortcuts.nav_into_function || 'ctrl+arrowright') || matchShortcut(e, 'ctrl+right')) {
     const handled = handleNavIntoFunction();
     if (handled) {
@@ -1905,7 +1828,16 @@ const handleKeyDown = (e: KeyboardEvent) => {
     return;
   }
 
-  if (matchShortcut(e, 'ctrl+shift+p')) {
+  // F5 refreshes explorer tree (same as clicking Refresh button)
+  if (e.key === 'F5' && !e.ctrlKey && !e.altKey && !e.metaKey && !e.shiftKey) {
+    e.preventDefault();
+    e.stopPropagation();
+    refreshTree();
+    return;
+  }
+
+  // Ctrl+Shift+R or Ctrl+Shift+P opens File Search palette
+  if (matchShortcut(e, 'ctrl+shift+p') || matchShortcut(e, 'ctrl+shift+r')) {
     e.preventDefault();
     e.stopPropagation();
     showFilePalette.value = true;
@@ -1972,8 +1904,8 @@ const handleKeyDown = (e: KeyboardEvent) => {
   }
 
 
-  // Global Search
-  if (matchShortcut(e, shortcuts.global_search || 'ctrl+shift+f')) {
+  // Global Search (Ctrl+Shift+F or Ctrl+H)
+  if (matchShortcut(e, shortcuts.global_search || 'ctrl+shift+f') || matchShortcut(e, 'ctrl+h')) {
     e.preventDefault();
     e.stopPropagation();
     activeSidebar.value = 'search';
@@ -2550,33 +2482,59 @@ onMounted(async () => {
         }
     });
 
+    window.addEventListener('vinx:editor-drop-files', handleEditorDropEvent);
+
     const { refreshSettings } = useSettings();
     await refreshSettings();
     await setupEditorTheme();
-
-    // Listen for Tauri native file drag & drop events
-    try {
-      const appWindow = getCurrentWebviewWindow();
-      const unlistenDrop = await appWindow.onDragDropEvent(async (event) => {
-        // Only process drop if Editor tab is currently active and visible
-        if (!isTabActive()) return;
-
-        if (event.payload.type === 'drop') {
-          const paths = event.payload.paths;
-          if (paths && paths.length > 0) {
-            for (const filePath of paths) {
-              await openFileByPath(filePath);
-            }
-          }
-        }
-      });
-      unlistenDropHandler = unlistenDrop;
-    } catch (err) {
-      console.warn('[EditorTab] Tauri drag drop listener not available:', err);
-    }
+    await consumePendingEditorDrops();
 });
 
-let unlistenDropHandler: (() => void) | null = null;
+let isConsumingEditorDrops = false;
+const consumePendingEditorDrops = async () => {
+  if (isConsumingEditorDrops) return;
+  const toOpen = consumeEditorDropPaths();
+  if (toOpen.length === 0) return;
+  isConsumingEditorDrops = true;
+  try {
+    for (const filePath of toOpen) {
+      const openedId = await openFileByPath(filePath);
+      const fileName = filePath.split(/[/\\]/).pop() || filePath;
+      if (openedId) {
+        showEditorToast(`Opened ${fileName}`, 'success');
+      } else {
+        const existing = tabs.value.find(t => t.path === filePath);
+        if (existing) {
+          showEditorToast(`Switched to ${fileName}`, 'info');
+        } else {
+          showEditorToast(`Failed to open ${fileName}`, 'error');
+        }
+      }
+    }
+    await nextTick();
+    editors.left?.layout();
+    editors.right?.layout();
+  } finally {
+    isConsumingEditorDrops = false;
+    // Drain any additional files dropped while opening
+    if (pendingEditorDropPaths.value.length > 0) {
+      void consumePendingEditorDrops();
+    }
+  }
+};
+
+const handleEditorDropEvent = () => {
+  void consumePendingEditorDrops();
+};
+
+watch(
+  pendingEditorDropPaths,
+  async (paths) => {
+    if (!paths || paths.length === 0) return;
+    await consumePendingEditorDrops();
+  },
+  { immediate: true }
+);
 
 onUnmounted(() => { 
   window.removeEventListener('keydown', handleKeyDown, true); 
@@ -2584,7 +2542,7 @@ onUnmounted(() => {
   window.removeEventListener('mouseup', handleEditorMouseUp, true);
   window.removeEventListener('mouseup', handleExcelGlobalMouseUp);
   window.removeEventListener('click', closeExcelContextMenu);
-  if (unlistenDropHandler) unlistenDropHandler();
+  window.removeEventListener('vinx:editor-drop-files', handleEditorDropEvent);
 });
 
 const handleContainerDragOver = (e: DragEvent) => {
@@ -2605,25 +2563,16 @@ const handleContainerDrop = async (e: DragEvent) => {
     for (let i = 0; i < files.length; i++) {
       const file = files[i] as any;
       if (file.path) {
-        await openFileByPath(file.path);
+        if (/\.log$/i.test(file.path)) {
+          enqueueSqlHelperLogPath(file.path);
+          requestNavigateTab.value = 'SQL-Helper';
+        } else {
+          await openFileByPath(file.path);
+        }
       } else {
         const text = await file.text();
         const ext = file.name.split('.').pop() || '';
-        let content = text;
-        const isCsv = ext.toLowerCase() === 'csv' || ext.toLowerCase() === 'tsv';
-        if (isCsv) {
-          try {
-            content = alignCsv(content).text;
-          } catch (_) {}
-        }
-        const id = addTab(file.name, content, getFileLanguage(ext), undefined, focusedPane.value);
-        if (isCsv) {
-          const added = tabs.value.find(t => t.id === id);
-          if (added) {
-            added.rawCsvContent = text;
-            added.isCsvFormatted = true;
-          }
-        }
+        addTab(file.name, text, getFileLanguage(ext), undefined, focusedPane.value);
       }
     }
   }
@@ -2895,12 +2844,12 @@ const handleContainerDrop = async (e: DragEvent) => {
             <div v-if="showFunctionPalette" class="palette-backdrop" @click.self="showFunctionPalette = false">
                 <div class="palette-container glass-effect">
                     <div class="palette-input-wrapper">
-                        <span class="palette-icon fn-symbol">?</span>
+                        <span class="palette-icon fn-symbol">fn</span>
                         <input 
                             ref="functionPaletteInput"
                             v-model="functionPaletteQuery" 
                             class="palette-input" 
-                            placeholder="T?m ki?m function (@function_name)..." 
+                            placeholder="Search function (@function_name)..." 
                             autofocus
                             @keydown="handleFunctionPaletteKeyDown"
                         />
@@ -2925,7 +2874,7 @@ const handleContainerDrop = async (e: DragEvent) => {
                         </div>
                     </div>
                     <div v-else class="palette-empty">
-                      <span>Kh?ng t?m th?y function n?o</span>
+                      <span>No functions found</span>
                     </div>
                 </div>
             </div>
@@ -2938,7 +2887,7 @@ const handleContainerDrop = async (e: DragEvent) => {
         <div v-if="showUsagesPalette" class="palette-backdrop" @click.self="closeUsagesPalette">
           <div class="palette-container glass-effect">
             <div class="palette-input-wrapper">
-              <span class="palette-icon usages-symbol">?</span>
+              <span class="palette-icon usages-symbol">#</span>
               <input 
                 ref="usagesPaletteInput"
                 v-model="usagesPaletteQuery" 
@@ -2968,7 +2917,7 @@ const handleContainerDrop = async (e: DragEvent) => {
               </div>
             </div>
             <div v-else class="palette-empty">
-              <span>Kh?ng t?m th?y usage n?o</span>
+              <span>No usages found</span>
             </div>
           </div>
         </div>
@@ -3035,13 +2984,48 @@ const handleContainerDrop = async (e: DragEvent) => {
     </Teleport>
 
     <!-- Editor Toast Notification -->
+    <!-- Large Paste Blocking Progress Modal -->
+    <Teleport to="body">
+      <div
+        v-if="largePasteState.visible"
+        class="large-paste-backdrop"
+        @click.stop.prevent
+        @mousedown.stop.prevent
+        @keydown.stop.prevent
+      >
+        <div class="large-paste-modal glass-effect">
+          <div class="large-paste-header">
+            <span class="large-paste-title">Pasting Large Data...</span>
+            <span class="large-paste-mode-badge">{{ largePasteState.modeLabel }}</span>
+          </div>
+          <div class="large-paste-progress-track">
+            <div
+              class="large-paste-progress-fill"
+              :style="{ width: largePasteState.percent + '%' }"
+            ></div>
+          </div>
+          <div class="large-paste-meta">
+            <span class="large-paste-percent">{{ largePasteState.percent }}%</span>
+            <span class="large-paste-size">
+              {{ largePasteState.processedLabel }} / {{ largePasteState.totalLabel }}
+            </span>
+          </div>
+          <div class="large-paste-actions">
+            <button class="large-paste-cancel-btn" @click.stop="cancelLargePaste">
+              Cancel
+            </button>
+          </div>
+        </div>
+      </div>
+    </Teleport>
+
     <Teleport to="body">
       <transition name="toast-fade">
         <div v-if="editorToast" class="editor-toast glass" :class="[editorToast.type, { 'win95-toast': props.theme === '95' }]">
           <span class="toast-icon">
-            <span v-if="editorToast.type === 'error' || editorToast.type === 'warn'">??</span>
-            <span v-else-if="editorToast.type === 'success'">?</span>
-            <span v-else>??</span>
+            <span v-if="editorToast.type === 'error' || editorToast.type === 'warn'">[!]</span>
+            <span v-else-if="editorToast.type === 'success'">[OK]</span>
+            <span v-else>[i]</span>
           </span>
           <span class="toast-message">{{ editorToast.message }}</span>
         </div>
@@ -3086,13 +3070,11 @@ const handleContainerDrop = async (e: DragEvent) => {
               </button>
               <button
                 class="action-btn md-btn"
+                :class="{ active: Boolean(activeTabLeft?.preMarkdownSnapshot) }"
                 @click="handleConvertToMarkdown('left')"
-                title="Convert Excel / Text to Markdown (.md)"
+                :title="activeTabLeft?.preMarkdownSnapshot ? 'Revert from Markdown to original' : 'Convert Excel / Text to Markdown (.md)'"
               >
                 <span class="md-badge">MD</span>
-              </button>
-              <button class="action-btn csv-btn" :class="{ active: activeCsvMode.left, disabled: isLeftJava }" :disabled="isLeftJava" @click="handleFormatCsv('left')" :title="isLeftJava ? 'CSV formatting disabled for Java files' : 'Format CSV (Rainbow Columns & Align)'">
-                <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="18" height="18" rx="2"/><path d="M9 3v18"/><path d="M15 3v18"/><path d="M3 9h18"/><path d="M3 15h18"/></svg>
               </button>
               <button class="action-btn" @click="handleSave" title="Save File" v-html="Icons.Save"></button>
               <button class="action-btn" @click="openFile" title="Open File" v-html="Icons.File"></button>
@@ -3223,14 +3205,16 @@ const handleContainerDrop = async (e: DragEvent) => {
             </div>
           </template>
           <template v-else-if="activeTabLeft">
-            <VueMonacoEditor 
-              v-model:value="activeTabLeft.content" 
-              :language="activeTabLeft.language" 
-              :theme="activeEditorTheme"
-              :options="editorOptions"
-              class="monaco-instance" 
-              @mount="handleEditorMount($event, 'left')" 
-            />
+            <div class="monaco-paste-host" @paste.capture="handleMonacoPasteCapture($event, 'left')">
+              <VueMonacoEditor 
+                v-model:value="activeTabLeft.content" 
+                :language="activeTabLeft.language" 
+                :theme="activeEditorTheme"
+                :options="editorOptions"
+                class="monaco-instance" 
+                @mount="handleEditorMount($event, 'left')" 
+              />
+            </div>
           </template>
         </div>
 
@@ -3265,13 +3249,11 @@ const handleContainerDrop = async (e: DragEvent) => {
               </button>
               <button
                 class="action-btn md-btn"
+                :class="{ active: Boolean(activeTabRight?.preMarkdownSnapshot) }"
                 @click="handleConvertToMarkdown('right')"
-                title="Convert Excel / Text to Markdown (.md)"
+                :title="activeTabRight?.preMarkdownSnapshot ? 'Revert from Markdown to original' : 'Convert Excel / Text to Markdown (.md)'"
               >
                 <span class="md-badge">MD</span>
-              </button>
-              <button class="action-btn csv-btn" :class="{ active: activeCsvMode.right, disabled: isRightJava }" :disabled="isRightJava" @click="handleFormatCsv('right')" :title="isRightJava ? 'CSV formatting disabled for Java files' : 'Format CSV (Rainbow Columns & Align)'">
-                <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="18" height="18" rx="2"/><path d="M9 3v18"/><path d="M15 3v18"/><path d="M3 9h18"/><path d="M3 15h18"/></svg>
               </button>
               <button class="action-btn" @click="handleSave" title="Save File" v-html="Icons.Save"></button>
               <button class="action-btn" @click="openFile" title="Open File" v-html="Icons.File"></button>
@@ -3402,14 +3384,16 @@ const handleContainerDrop = async (e: DragEvent) => {
             </div>
           </template>
           <template v-else-if="activeTabRight">
-            <VueMonacoEditor 
-              v-model:value="activeTabRight.content" 
-              :language="activeTabRight.language" 
-              :theme="activeEditorTheme"
-              :options="editorOptions"
-              class="monaco-instance" 
-              @mount="handleEditorMount($event, 'right')" 
-            />
+            <div class="monaco-paste-host" @paste.capture="handleMonacoPasteCapture($event, 'right')">
+              <VueMonacoEditor 
+                v-model:value="activeTabRight.content" 
+                :language="activeTabRight.language" 
+                :theme="activeEditorTheme"
+                :options="editorOptions"
+                class="monaco-instance" 
+                @mount="handleEditorMount($event, 'right')" 
+              />
+            </div>
           </template>
         </div>
       </div>
@@ -3574,6 +3558,96 @@ const handleContainerDrop = async (e: DragEvent) => {
 .palette-empty { padding: 30px; text-align: center; opacity: 0.5; font-size: 0.85rem; }
 
 /* Editor Toast Notification */
+.monaco-paste-host { flex: 1; min-height: 0; width: 100%; height: 100%; display: flex; flex-direction: column; }
+.large-paste-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 20000;
+  background: rgba(0, 0, 0, 0.58);
+  backdrop-filter: blur(4px);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  pointer-events: all;
+  user-select: none;
+}
+.large-paste-modal {
+  width: 380px;
+  max-width: 90vw;
+  padding: 20px 22px;
+  border-radius: 14px;
+  background: var(--container-bg, #1e1e2e);
+  color: var(--text-color, #ffffff);
+  border: 1px solid rgba(128, 128, 128, 0.28);
+  box-shadow: 0 20px 50px rgba(0, 0, 0, 0.5);
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+.large-paste-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+.large-paste-title {
+  font-size: 0.92rem;
+  font-weight: 800;
+}
+.large-paste-mode-badge {
+  font-size: 0.68rem;
+  font-weight: 800;
+  padding: 2px 8px;
+  border-radius: 999px;
+  background: rgba(99, 102, 241, 0.18);
+  color: var(--accent-color, #818cf8);
+}
+.large-paste-progress-track {
+  width: 100%;
+  height: 10px;
+  border-radius: 999px;
+  background: rgba(128, 128, 128, 0.2);
+  overflow: hidden;
+}
+.large-paste-progress-fill {
+  height: 100%;
+  border-radius: 999px;
+  background: linear-gradient(90deg, var(--accent-color, #6366f1), #10b981);
+  transition: width 0.08s linear;
+}
+.large-paste-meta {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  font-size: 0.78rem;
+  font-family: 'Fira Code', Consolas, monospace;
+}
+.large-paste-percent {
+  font-weight: 800;
+  color: var(--accent-color, #818cf8);
+}
+.large-paste-size {
+  opacity: 0.72;
+}
+.large-paste-actions {
+  display: flex;
+  justify-content: flex-end;
+  margin-top: 4px;
+}
+.large-paste-cancel-btn {
+  background: rgba(244, 63, 94, 0.14);
+  border: 1px solid rgba(244, 63, 94, 0.45);
+  color: #f43f5e;
+  padding: 6px 16px;
+  border-radius: 8px;
+  font-size: 0.78rem;
+  font-weight: 800;
+  cursor: pointer;
+  transition: background 0.15s;
+}
+.large-paste-cancel-btn:hover {
+  background: rgba(244, 63, 94, 0.26);
+}
 .editor-toast {
   position: fixed;
   bottom: 28px;

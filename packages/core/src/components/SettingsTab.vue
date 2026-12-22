@@ -79,10 +79,10 @@ const handleSaveAndEmit = async () => {
 const handleClearCache = async () => {
   try {
     const count = await invoke<number>('clear_translate_cache');
-    alert(`Đã xóa ${count} file cache thành công! Vui lòng tải lại từ điển nếu cần thiết.`);
+    alert(`Cleared ${count} cache file(s) successfully! Please reload the dictionary if needed.`);
   } catch (err) {
     console.error(err);
-    alert('Có lỗi xảy ra khi xóa cache');
+    alert('An error occurred while clearing cache.');
   }
 };
 
@@ -122,26 +122,26 @@ watch(showSettingsTrigger, (val) => {
           <div class="setting-card glass">
             <div class="card-header">
               <span class="card-icon" v-html="Icons.Settings"></span>
-              <span class="card-label">Chủ đề & Hiển thị</span>
+              <span class="card-label">Theme &amp; Appearance</span>
             </div>
             
             <div class="card-body">
               <div class="premium-field">
-                <label>Ứng dụng (App Theme)</label>
+                <label>App Theme</label>
                 <select v-model="settings.theme" class="premium-select" @change="handleSaveAndEmit">
-                  <option value="dark">Tối (Dark Mode)</option>
-                  <option value="light">Sáng (Light Mode)</option>
-                  <option value="95">Cổ điển (Windows 95)</option>
+                  <option value="dark">Dark Mode</option>
+                  <option value="light">Light Mode</option>
+                  <option value="95">Classic (Windows 95)</option>
                 </select>
               </div>
 
               <div class="premium-field">
-                <label>Màn hình chờ (Loading)</label>
+                <label>Loading Screen</label>
                 <div class="theme-select-group">
                   <select v-model="settings.loading_theme" class="premium-select" @change="saveSettings">
-                    <option value="cute">Chú mèo dễ thương</option>
-                    <option value="premium">Neon hiện đại</option>
-                    <option value="retro">Cổ điển Win95</option>
+                    <option value="cute">Cute Cat</option>
+                    <option value="premium">Modern Neon</option>
+                    <option value="retro">Classic Win95</option>
                     <option value="cyber">Cyberpunk</option>
                   </select>
                   <button class="test-loading-btn-mini" @click="simulateLoading">
@@ -155,12 +155,12 @@ watch(showSettingsTrigger, (val) => {
           <div class="setting-card glass">
             <div class="card-header">
               <span class="card-icon" v-html="Icons.Folder"></span>
-              <span class="card-label">Hệ thống tệp</span>
+              <span class="card-label">File System</span>
             </div>
             <div class="card-body">
               <div class="premium-field">
-                <label>Dữ liệu cấu hình</label>
-                <button class="premium-button full" @click="openSettingsFile">Mở thư mục cài đặt</button>
+                <label>Configuration Data</label>
+                <button class="premium-button full" @click="openSettingsFile">Open Settings Folder</button>
               </div>
             </div>
           </div>
@@ -173,15 +173,15 @@ watch(showSettingsTrigger, (val) => {
         <div class="setting-card glass">
           <div class="card-header">
             <span class="card-icon" v-html="Icons.Globe"></span>
-            <span class="card-label">Từ điển chính</span>
+            <span class="card-label">Base Dictionary</span>
           </div>
           <div class="card-body">
             <div class="path-picker-modern">
-              <input v-model="settings.dictionary_path" type="text" class="premium-input-path" readonly placeholder="Chưa cấu hình từ điển..." />
-              <button class="premium-button" @click="pickDictionary">Chọn file</button>
+              <input v-model="settings.dictionary_path" type="text" class="premium-input-path" readonly placeholder="No dictionary configured..." />
+              <button class="premium-button" @click="pickDictionary">Choose File</button>
             </div>
             <button class="link-action" @click="downloadTemplate">
-              <span v-html="Icons.Download"></span> Tải Excel mẫu
+              <span v-html="Icons.Download"></span> Download Excel Template
             </button>
           </div>
         </div>
@@ -189,13 +189,13 @@ watch(showSettingsTrigger, (val) => {
         <div class="setting-card glass">
           <div class="card-header">
             <span class="card-icon" v-html="Icons.Plus"></span>
-            <span class="card-label">Nguồn quét từ điển (Quick Translate)</span>
+            <span class="card-label">Dictionary Sources (Quick Translate)</span>
             <div style="margin-left: auto; display: flex; gap: 8px;">
-              <button class="icon-btn-danger" style="opacity: 0.8; font-size: 0.75rem; border: 1px solid rgba(239, 68, 68, 0.2); border-radius: 4px; padding: 4px 8px;" @click="handleClearCache" title="Xóa toàn bộ Cache">
-                <span v-html="Icons.Trash2" style="margin-right: 4px; display: inline-flex; align-items: center;"></span> Xóa Cache
+              <button class="icon-btn-danger" style="opacity: 0.8; font-size: 0.75rem; border: 1px solid rgba(239, 68, 68, 0.2); border-radius: 4px; padding: 4px 8px;" @click="handleClearCache" title="Clear all cache">
+                <span v-html="Icons.Trash2" style="margin-right: 4px; display: inline-flex; align-items: center;"></span> Clear Cache
               </button>
-              <button class="add-group-btn" @click="addTranslateGroup" title="Thêm nhóm mới">
-                <span v-html="Icons.Plus"></span> Nhóm mới
+              <button class="add-group-btn" @click="addTranslateGroup" title="Add new group">
+                <span v-html="Icons.Plus"></span> New Group
               </button>
             </div>
           </div>
@@ -208,18 +208,18 @@ watch(showSettingsTrigger, (val) => {
                     class="group-name-input" 
                     :value="group.name" 
                     @change="(e) => renameTranslateGroup(group.id, (e.target as HTMLInputElement).value)"
-                    placeholder="Tên nhóm..."
+                    placeholder="Group name..."
                   />
                   <div class="group-actions">
                     <div 
                       class="toggle-switch-mini" 
                       :class="{ active: group.active }" 
                       @click="toggleGroupActive(group.id)"
-                      :title="group.active ? 'Đang kích hoạt' : 'Đang tạm dừng'"
+                      :title="group.active ? 'Enabled' : 'Disabled'"
                     >
                       <div class="switch-handle"></div>
                     </div>
-                    <button class="icon-btn-danger" @click="removeTranslateGroup(group.id)" title="Xóa nhóm">
+                    <button class="icon-btn-danger" @click="removeTranslateGroup(group.id)" title="Delete group">
                       <span v-html="Icons.Trash2"></span>
                     </button>
                   </div>
@@ -228,7 +228,7 @@ watch(showSettingsTrigger, (val) => {
               
               <div class="group-paths">
                 <div v-if="!group.paths || group.paths.length === 0" class="empty-group-hint">
-                  Chưa có nguồn nào trong nhóm này...
+                  No sources added to this group yet...
                 </div>
                 <div v-for="(p, pIdx) in group.paths" :key="pIdx" class="path-chip-modern">
                   <div class="path-chip-header">
@@ -238,33 +238,33 @@ watch(showSettingsTrigger, (val) => {
                   </div>
                   <div class="path-chip-config-container">
                     <div class="path-config-section">
-                      <div class="section-title">1. Tên Bảng (Table Name)</div>
+                      <div class="section-title">1. Table Name</div>
                       <div class="config-row">
                         <div class="config-input-group">
-                          <label>Ô Tên JP (Logic)</label>
-                          <input type="text" v-model="p.jpNameCell" class="mini-input" placeholder="VD: A2" @input="scheduleConfigSave" @change="() => { sanitizePathConfig(p); flushConfigSave(); }" />
+                          <label>JP Name Cell (Logical)</label>
+                          <input type="text" v-model="p.jpNameCell" class="mini-input" placeholder="e.g. A2" @input="scheduleConfigSave" @change="() => { sanitizePathConfig(p); flushConfigSave(); }" />
                         </div>
                         <div class="config-input-group">
-                          <label>Ô Tên EN (Vật lý)</label>
-                          <input type="text" v-model="p.enNameCell" class="mini-input" placeholder="VD: D2" @input="scheduleConfigSave" @change="() => { sanitizePathConfig(p); flushConfigSave(); }" />
+                          <label>EN Name Cell (Physical)</label>
+                          <input type="text" v-model="p.enNameCell" class="mini-input" placeholder="e.g. D2" @input="scheduleConfigSave" @change="() => { sanitizePathConfig(p); flushConfigSave(); }" />
                         </div>
                       </div>
                     </div>
                     
                     <div class="path-config-section">
-                      <div class="section-title">2. Dữ liệu Cột (Columns)</div>
+                      <div class="section-title">2. Column Data</div>
                       <div class="config-row">
                         <div class="config-input-group">
-                          <label>Cột JP (Logic)</label>
-                          <input type="text" v-model="p.jpCol" class="mini-input" placeholder="VD: B" @input="scheduleConfigSave" @change="() => { sanitizePathConfig(p); flushConfigSave(); }" />
+                          <label>JP Column (Logical)</label>
+                          <input type="text" v-model="p.jpCol" class="mini-input" placeholder="e.g. B" @input="scheduleConfigSave" @change="() => { sanitizePathConfig(p); flushConfigSave(); }" />
                         </div>
                         <div class="config-input-group">
-                          <label>Cột EN (Vật lý)</label>
-                          <input type="text" v-model="p.physCol" class="mini-input" placeholder="VD: C" @input="scheduleConfigSave" @change="() => { sanitizePathConfig(p); flushConfigSave(); }" />
+                          <label>EN Column (Physical)</label>
+                          <input type="text" v-model="p.physCol" class="mini-input" placeholder="e.g. C" @input="scheduleConfigSave" @change="() => { sanitizePathConfig(p); flushConfigSave(); }" />
                         </div>
                         <div class="config-input-group">
-                          <label>Dòng bắt đầu</label>
-                          <input type="number" v-model="p.startRow" class="mini-input" placeholder="VD: 5" @input="scheduleConfigSave" @change="() => { sanitizePathConfig(p); flushConfigSave(); }" />
+                          <label>Start Row</label>
+                          <input type="number" v-model="p.startRow" class="mini-input" placeholder="e.g. 5" @input="scheduleConfigSave" @change="() => { sanitizePathConfig(p); flushConfigSave(); }" />
                         </div>
                       </div>
                     </div>
@@ -274,17 +274,17 @@ watch(showSettingsTrigger, (val) => {
 
               <div class="group-footer">
                 <button class="premium-button-dashed mini" @click="addPathToGroup(group.id, true)">
-                  <span v-html="Icons.Plus"></span> Thư mục
+                  <span v-html="Icons.Plus"></span> Folder
                 </button>
                 <button class="premium-button-dashed mini" @click="addPathToGroup(group.id, false)">
-                  <span v-html="Icons.Plus"></span> Tệp Excel
+                  <span v-html="Icons.Plus"></span> Excel File
                 </button>
               </div>
             </div>
             
             <div v-if="!settings.advanced_translate_groups || settings.advanced_translate_groups.length === 0" class="empty-state">
-              <p>Chưa có nhóm nguồn từ điển nào được tạo.</p>
-              <button class="premium-button secondary" @click="addTranslateGroup">Tạo nhóm đầu tiên</button>
+              <p>No dictionary source groups created yet.</p>
+              <button class="premium-button secondary" @click="addTranslateGroup">Create First Group</button>
             </div>
           </div>
         </div>
@@ -292,7 +292,7 @@ watch(showSettingsTrigger, (val) => {
         <div class="setting-card glass">
           <div class="card-header">
             <span class="card-icon" v-html="Icons.Edit3"></span>
-            <span class="card-label">Màu sắc Highlight</span>
+            <span class="card-label">Highlight Colors</span>
           </div>
           <div class="card-body">
             <div class="color-pickers-grid">
@@ -329,33 +329,33 @@ watch(showSettingsTrigger, (val) => {
         <div class="setting-card glass" v-if="settings.editor.colors">
           <div class="card-header">
             <span class="card-icon" v-html="Icons.Edit3"></span>
-            <span class="card-label">Màu sắc Cú pháp (Syntax)</span>
+            <span class="card-label">Syntax Colors</span>
           </div>
           <div class="card-body">
             <div class="color-pickers-grid">
               <div class="premium-field">
-                <label>Hàm (Function)</label>
+                <label>Function</label>
                 <div class="color-input-wrapper">
                   <input v-model="settings.editor.colors.function" type="color" class="color-picker-input" @change="saveSettings" />
                   <input v-model="settings.editor.colors.function" type="text" class="premium-input-hex" maxlength="7" @change="saveSettings" />
                 </div>
               </div>
               <div class="premium-field">
-                <label>Biến (Variable)</label>
+                <label>Variable</label>
                 <div class="color-input-wrapper">
                   <input v-model="settings.editor.colors.variable" type="color" class="color-picker-input" @change="saveSettings" />
                   <input v-model="settings.editor.colors.variable" type="text" class="premium-input-hex" maxlength="7" @change="saveSettings" />
                 </div>
               </div>
               <div class="premium-field">
-                <label>Bình luận (Comment)</label>
+                <label>Comment</label>
                 <div class="color-input-wrapper">
                   <input v-model="settings.editor.colors.comment" type="color" class="color-picker-input" @change="saveSettings" />
                   <input v-model="settings.editor.colors.comment" type="text" class="premium-input-hex" maxlength="7" @change="saveSettings" />
                 </div>
               </div>
               <div class="premium-field">
-                <label>Từ khóa (Keyword)</label>
+                <label>Keyword</label>
                 <div class="color-input-wrapper">
                   <input v-model="settings.editor.colors.keyword" type="color" class="color-picker-input" @change="saveSettings" />
                   <input v-model="settings.editor.colors.keyword" type="text" class="premium-input-hex" maxlength="7" @change="saveSettings" />
@@ -371,7 +371,7 @@ watch(showSettingsTrigger, (val) => {
               <div class="feature-icon" v-html="Icons.Close"></div>
               <div class="feature-info">
                  <span class="feature-name">Middle Click Close</span>
-                 <span class="feature-hint">Chuột giữa đóng tab nhanh</span>
+                 <span class="feature-hint">Close tab with middle mouse click</span>
               </div>
               <div class="feature-toggle">
                  <div class="toggle-track"><div class="toggle-thumb"></div></div>
@@ -382,7 +382,7 @@ watch(showSettingsTrigger, (val) => {
               <div class="feature-icon" v-html="Icons.Plus"></div>
               <div class="feature-info">
                  <span class="feature-name">Double Click New</span>
-                 <span class="feature-hint">Click đúp mở tab trống</span>
+                 <span class="feature-hint">Double-click tab bar to open a new tab</span>
               </div>
               <div class="feature-toggle">
                  <div class="toggle-track"><div class="toggle-thumb"></div></div>
@@ -394,7 +394,7 @@ watch(showSettingsTrigger, (val) => {
               <div class="feature-icon" v-html="Icons.ArrowLeft"></div>
               <div class="feature-info">
                  <span class="feature-name">Mouse Navigation</span>
-                 <span class="feature-hint">Nút hông chuột Back/Forward</span>
+                 <span class="feature-hint">Use mouse side buttons for Back/Forward</span>
               </div>
               <div class="feature-toggle">
                  <div class="toggle-track"><div class="toggle-thumb"></div></div>
@@ -405,7 +405,7 @@ watch(showSettingsTrigger, (val) => {
               <div class="feature-icon" v-html="Icons.Eye"></div>
               <div class="feature-info">
                  <span class="feature-name">Show Whitespace</span>
-                 <span class="feature-hint">Hiện ký hiệu Tab/Space ẩn</span>
+                 <span class="feature-hint">Render hidden Tab/Space symbols</span>
               </div>
               <div class="feature-toggle">
                  <div class="toggle-track"><div class="toggle-thumb"></div></div>
@@ -421,91 +421,91 @@ watch(showSettingsTrigger, (val) => {
       <div v-show="currentCategory === 'shortcut'" class="settings-section">
 
         <div class="setting-item-vertical">
-          <label>Phím tắt Editor (Nhấp đúp thay đổi)</label>
+          <label>Editor Shortcuts (Click to rebind)</label>
           <div class="shortcut-list">
             <div class="shortcut-row" @click="startRecording('open_file')">
-              <span class="shortcut-desc">Mở file (Open File)</span>
+              <span class="shortcut-desc">Open File</span>
               <span class="shortcut-key" :class="{ 'recording': isRecording === 'open_file' }">
-                {{ isRecording === 'open_file' ? 'HÃY NHẤN TỔ HỢP PHÍM MỚI...' : formatShortcut(settings.shortcuts?.open_file || 'ctrl+o') }}
+                {{ isRecording === 'open_file' ? 'PRESS NEW SHORTCUT...' : formatShortcut(settings.shortcuts?.open_file || 'ctrl+o') }}
               </span>
               <input v-if="isRecording === 'open_file'" ref="shortcutInputRef" type="text" class="hidden-input" @keydown="handleShortcutKey($event)" @blur="isRecording = null" />
             </div>
             <div class="shortcut-row" @click="startRecording('new_tab')">
-              <span class="shortcut-desc">Tạo tab mới (New Tab)</span>
+              <span class="shortcut-desc">New Tab</span>
               <span class="shortcut-key" :class="{ 'recording': isRecording === 'new_tab' }">
-                {{ isRecording === 'new_tab' ? 'HÃY NHẤN TỔ HỢP PHÍM MỚI...' : formatShortcut(settings.shortcuts?.new_tab || 'ctrl+n') }}
+                {{ isRecording === 'new_tab' ? 'PRESS NEW SHORTCUT...' : formatShortcut(settings.shortcuts?.new_tab || 'ctrl+n') }}
               </span>
               <input v-if="isRecording === 'new_tab'" ref="shortcutInputRef" type="text" class="hidden-input" @keydown="handleShortcutKey($event)" @blur="isRecording = null" />
             </div>
             <div class="shortcut-row" @click="startRecording('close_tab')">
-              <span class="shortcut-desc">Đóng tab hiện tại (Close Tab)</span>
+              <span class="shortcut-desc">Close Tab</span>
               <span class="shortcut-key" :class="{ 'recording': isRecording === 'close_tab' }">
-                {{ isRecording === 'close_tab' ? 'HÃY NHẤN TỔ HỢP PHÍM MỚI...' : formatShortcut(settings.shortcuts?.close_tab || 'ctrl+w') }}
+                {{ isRecording === 'close_tab' ? 'PRESS NEW SHORTCUT...' : formatShortcut(settings.shortcuts?.close_tab || 'ctrl+w') }}
               </span>
               <input v-if="isRecording === 'close_tab'" ref="shortcutInputRef" type="text" class="hidden-input" @keydown="handleShortcutKey($event)" @blur="isRecording = null" />
             </div>
             <div class="shortcut-row" @click="startRecording('close_all_tabs')">
-              <span class="shortcut-desc">Đóng tất cả tab (Close All Tabs)</span>
+              <span class="shortcut-desc">Close All Tabs</span>
               <span class="shortcut-key" :class="{ 'recording': isRecording === 'close_all_tabs' }">
-                {{ isRecording === 'close_all_tabs' ? 'HÃY NHẤN TỔ HỢP PHÍM MỚI...' : formatShortcut(settings.shortcuts?.close_all_tabs || 'ctrl+shift+w') }}
+                {{ isRecording === 'close_all_tabs' ? 'PRESS NEW SHORTCUT...' : formatShortcut(settings.shortcuts?.close_all_tabs || 'ctrl+shift+w') }}
               </span>
               <input v-if="isRecording === 'close_all_tabs'" ref="shortcutInputRef" type="text" class="hidden-input" @keydown="handleShortcutKey($event)" @blur="isRecording = null" />
             </div>
             <div class="shortcut-row" @click="startRecording('global_search')">
-              <span class="shortcut-desc">Tìm kiếm văn bản toàn cục</span>
+              <span class="shortcut-desc">Global Text Search (also Ctrl+H)</span>
               <span class="shortcut-key" :class="{ 'recording': isRecording === 'global_search' }">
-                {{ isRecording === 'global_search' ? 'HÃY NHẤN TỔ HỢP PHÍM MỚI...' : formatShortcut(settings.shortcuts?.global_search || 'ctrl+shift+f') }}
+                {{ isRecording === 'global_search' ? 'PRESS NEW SHORTCUT...' : formatShortcut(settings.shortcuts?.global_search || 'ctrl+shift+f') }}
               </span>
               <input v-if="isRecording === 'global_search'" ref="shortcutInputRef" type="text" class="hidden-input" @keydown="handleShortcutKey($event)" @blur="isRecording = null" />
             </div>
             <div class="shortcut-row" @click="startRecording('format_code')">
-              <span class="shortcut-desc">Định dạng Code (Format Code)</span>
+              <span class="shortcut-desc">Format Code</span>
               <span class="shortcut-key" :class="{ 'recording': isRecording === 'format_code' }">
-                {{ isRecording === 'format_code' ? 'HÃY NHẤN TỔ HỢP PHÍM MỚI...' : formatShortcut(settings.shortcuts?.format_code || 'ctrl+alt+f') }}
+                {{ isRecording === 'format_code' ? 'PRESS NEW SHORTCUT...' : formatShortcut(settings.shortcuts?.format_code || 'ctrl+alt+f') }}
               </span>
               <input v-if="isRecording === 'format_code'" ref="shortcutInputRef" type="text" class="hidden-input" @keydown="handleShortcutKey($event)" @blur="isRecording = null" />
             </div>
             <div class="shortcut-row" @click="startRecording('comment_code')">
-              <span class="shortcut-desc">Ghi chú Code (Comment Code)</span>
+              <span class="shortcut-desc">Comment Code</span>
               <span class="shortcut-key" :class="{ 'recording': isRecording === 'comment_code' }">
-                {{ isRecording === 'comment_code' ? 'HÃY NHẤN TỔ HỢP PHÍM MỚI...' : formatShortcut(settings.shortcuts?.comment_code || 'ctrl+shift+/') }}
+                {{ isRecording === 'comment_code' ? 'PRESS NEW SHORTCUT...' : formatShortcut(settings.shortcuts?.comment_code || 'ctrl+shift+/') }}
               </span>
               <input v-if="isRecording === 'comment_code'" ref="shortcutInputRef" type="text" class="hidden-input" @keydown="handleShortcutKey($event)" @blur="isRecording = null" />
             </div>
             <div class="shortcut-row" @click="startRecording('move_to_translate')">
-              <span class="shortcut-desc">Chuyển sang Translate (Move to Translate)</span>
+              <span class="shortcut-desc">Move to Translate</span>
               <span class="shortcut-key" :class="{ 'recording': isRecording === 'move_to_translate' }">
-                {{ isRecording === 'move_to_translate' ? 'HÃY NHẤN TỔ HỢP PHÍM MỚI...' : formatShortcut(settings.shortcuts?.move_to_translate || 'ctrl+t') }}
+                {{ isRecording === 'move_to_translate' ? 'PRESS NEW SHORTCUT...' : formatShortcut(settings.shortcuts?.move_to_translate || 'ctrl+t') }}
               </span>
               <input v-if="isRecording === 'move_to_translate'" ref="shortcutInputRef" type="text" class="hidden-input" @keydown="handleShortcutKey($event)" @blur="isRecording = null" />
             </div>
             <div class="shortcut-row" @click="startRecording('jump_function')">
               <span class="shortcut-desc">
-                Navigate Up — Nhảy lên Function
-                <span class="shortcut-sub-hint">Trong body → lên tên fn · Ở tên fn → tìm nơi gọi · Ctrl+Left = cùng logic</span>
+                Navigate Up - Jump to Function
+                <span class="shortcut-sub-hint">Inside body -> function name | On name -> usages | Ctrl+Left = same</span>
               </span>
               <span class="shortcut-key" :class="{ 'recording': isRecording === 'jump_function' }">
-                {{ isRecording === 'jump_function' ? 'HÃY NHẤN TỔ HỢP PHÍM MỚI...' : formatShortcut(settings.shortcuts?.jump_function || 'ctrl+arrowup') }}
+                {{ isRecording === 'jump_function' ? 'PRESS NEW SHORTCUT...' : formatShortcut(settings.shortcuts?.jump_function || 'ctrl+arrowup') }}
               </span>
               <input v-if="isRecording === 'jump_function'" ref="shortcutInputRef" type="text" class="hidden-input" @keydown="handleShortcutKey($event)" @blur="isRecording = null" />
             </div>
             <div class="shortcut-row" @click="startRecording('nav_back')">
               <span class="shortcut-desc">
-                Navigate Back — Quay lại vị trí trước
-                <span class="shortcut-sub-hint">Quay lại cursor history · Dùng sau Ctrl+Up/Right</span>
+                Navigate Back - Previous Position
+                <span class="shortcut-sub-hint">Jump back in cursor history after Ctrl+Up/Right</span>
               </span>
               <span class="shortcut-key" :class="{ 'recording': isRecording === 'nav_back' }">
-                {{ isRecording === 'nav_back' ? 'HÃY NHẤN TỔ HỢP PHÍM MỚI...' : formatShortcut(settings.shortcuts?.nav_back || 'ctrl+arrowdown') }}
+                {{ isRecording === 'nav_back' ? 'PRESS NEW SHORTCUT...' : formatShortcut(settings.shortcuts?.nav_back || 'ctrl+arrowdown') }}
               </span>
               <input v-if="isRecording === 'nav_back'" ref="shortcutInputRef" type="text" class="hidden-input" @keydown="handleShortcutKey($event)" @blur="isRecording = null" />
             </div>
             <div class="shortcut-row" @click="startRecording('nav_into_function')">
               <span class="shortcut-desc">
-                Navigate Into — Nhảy vào định nghĩa Function
-                <span class="shortcut-sub-hint">Tìm function call gần cursor → nhảy tới định nghĩa · Không có call → cuối dòng</span>
+                Navigate Into - Jump to Function Definition
+                <span class="shortcut-sub-hint">Find nearest function call -> jump to definition | No call -> end of line</span>
               </span>
               <span class="shortcut-key" :class="{ 'recording': isRecording === 'nav_into_function' }">
-                {{ isRecording === 'nav_into_function' ? 'HÃY NHẤN TỔ HỢP PHÍM MỚI...' : formatShortcut(settings.shortcuts?.nav_into_function || 'ctrl+arrowright') }}
+                {{ isRecording === 'nav_into_function' ? 'PRESS NEW SHORTCUT...' : formatShortcut(settings.shortcuts?.nav_into_function || 'ctrl+arrowright') }}
               </span>
               <input v-if="isRecording === 'nav_into_function'" ref="shortcutInputRef" type="text" class="hidden-input" @keydown="handleShortcutKey($event)" @blur="isRecording = null" />
             </div>
@@ -513,33 +513,33 @@ watch(showSettingsTrigger, (val) => {
         </div>
 
         <div class="setting-item-vertical">
-          <label>Phím tắt Điều hướng Tab (Global)</label>
+          <label>Tab Navigation Shortcuts (Global)</label>
           <div class="shortcut-list">
             <div class="shortcut-row" @click="startRecording('prev_tab')">
-              <span class="shortcut-desc">Chuyển về Tab phía trước</span>
+              <span class="shortcut-desc">Previous Tab</span>
               <span class="shortcut-key" :class="{ 'recording': isRecording === 'prev_tab' }">
-                {{ isRecording === 'prev_tab' ? 'HÃY NHẤN TỔ HỢP PHÍM MỚI...' : formatShortcut(settings.shortcuts?.prev_tab || 'ctrl+shift+[') }}
+                {{ isRecording === 'prev_tab' ? 'PRESS NEW SHORTCUT...' : formatShortcut(settings.shortcuts?.prev_tab || 'ctrl+shift+[') }}
               </span>
               <input v-if="isRecording === 'prev_tab'" ref="shortcutInputRef" type="text" class="hidden-input" @keydown="handleShortcutKey($event)" @blur="isRecording = null" />
             </div>
             <div class="shortcut-row" @click="startRecording('next_tab')">
-              <span class="shortcut-desc">Chuyển sang Tab tiếp theo</span>
+              <span class="shortcut-desc">Next Tab</span>
               <span class="shortcut-key" :class="{ 'recording': isRecording === 'next_tab' }">
-                {{ isRecording === 'next_tab' ? 'HÃY NHẤN TỔ HỢP PHÍM MỚI...' : formatShortcut(settings.shortcuts?.next_tab || 'ctrl+shift+]') }}
+                {{ isRecording === 'next_tab' ? 'PRESS NEW SHORTCUT...' : formatShortcut(settings.shortcuts?.next_tab || 'ctrl+shift+]') }}
               </span>
               <input v-if="isRecording === 'next_tab'" ref="shortcutInputRef" type="text" class="hidden-input" @keydown="handleShortcutKey($event)" @blur="isRecording = null" />
             </div>
             <div class="shortcut-row" @click="startRecording('open_settings')">
-              <span class="shortcut-desc">Mở Cài đặt (Open Settings)</span>
+              <span class="shortcut-desc">Open Settings</span>
               <span class="shortcut-key" :class="{ 'recording': isRecording === 'open_settings' }">
-                {{ isRecording === 'open_settings' ? 'HÃY NHẤN TỔ HỢP PHÍM MỚI...' : formatShortcut(settings.shortcuts?.open_settings || 'ctrl+shift+s') }}
+                {{ isRecording === 'open_settings' ? 'PRESS NEW SHORTCUT...' : formatShortcut(settings.shortcuts?.open_settings || 'ctrl+shift+s') }}
               </span>
               <input v-if="isRecording === 'open_settings'" ref="shortcutInputRef" type="text" class="hidden-input" @keydown="handleShortcutKey($event)" @blur="isRecording = null" />
             </div>
             <div class="shortcut-row" @click="startRecording('quick_open_tabs')">
-              <span class="shortcut-desc">Mở danh sách Tab (Quick Open Tabs)</span>
+              <span class="shortcut-desc">Quick Open Tabs</span>
               <span class="shortcut-key" :class="{ 'recording': isRecording === 'quick_open_tabs' }">
-                {{ isRecording === 'quick_open_tabs' ? 'HÃY NHẤN TỔ HỢP PHÍM MỚI...' : formatShortcut(settings.shortcuts?.quick_open_tabs || 'ctrl+~') }}
+                {{ isRecording === 'quick_open_tabs' ? 'PRESS NEW SHORTCUT...' : formatShortcut(settings.shortcuts?.quick_open_tabs || 'ctrl+~') }}
               </span>
               <input v-if="isRecording === 'quick_open_tabs'" ref="shortcutInputRef" type="text" class="hidden-input" @keydown="handleShortcutKey($event)" @blur="isRecording = null" />
             </div>
@@ -554,7 +554,7 @@ watch(showSettingsTrigger, (val) => {
         <div class="setting-card glass">
           <div class="card-header">
             <span class="card-icon" v-html="Icons.Edit3"></span>
-            <span class="card-label">Màu sắc Highlight</span>
+            <span class="card-label">Highlight Colors</span>
           </div>
           <div class="card-body">
             <div class="color-pickers-grid">
@@ -572,19 +572,19 @@ watch(showSettingsTrigger, (val) => {
         <div class="setting-card glass">
           <div class="card-header">
             <span class="card-icon" v-html="Icons.File"></span>
-            <span class="card-label">File Excel cấu hình Length Item</span>
+            <span class="card-label">Length Item Config Excel File</span>
           </div>
           <div class="card-body">
             <div class="path-picker-modern">
-              <input v-model="settings.revert_tk.lengthExcelPath" type="text" class="premium-input-path" readonly placeholder="Chưa cấu hình file Excel..." />
-              <button class="premium-button" @click="pickLengthExcel">Chọn file</button>
+              <input v-model="settings.revert_tk.lengthExcelPath" type="text" class="premium-input-path" readonly placeholder="No Excel file configured..." />
+              <button class="premium-button" @click="pickLengthExcel">Choose File</button>
             </div>
             <div style="display: flex; gap: 16px; margin-top: 5px;">
               <button class="link-action" @click="downloadLengthTemplate">
-                <span v-html="Icons.Download"></span> Tải Excel mẫu
+                <span v-html="Icons.Download"></span> Download Excel Template
               </button>
               <button class="link-action" v-if="settings.revert_tk.lengthExcelPath" @click="openLengthFile">
-                <span v-html="Icons.ExternalLink"></span> Mở file
+                <span v-html="Icons.ExternalLink"></span> Open File
               </button>
             </div>
           </div>
@@ -597,11 +597,11 @@ watch(showSettingsTrigger, (val) => {
       <div v-show="currentCategory === 'chill'" class="settings-section">
 
         <div class="setting-item-vertical">
-          <label>Trạng thái Widget</label>
+          <label>Widget Status</label>
           <label class="checkbox-container">
             <input type="checkbox" v-model="settings.chill.enableWidget" @change="saveSettings" />
             <span class="checkmark"></span>
-            Hiển thị điếu thuốc ở góc màn hình
+            Show chill widget in screen corner
           </label>
         </div>
       </div>

@@ -1,5 +1,8 @@
 <script setup lang="ts">
 import { onMounted, onUnmounted, watch, ref as vueRef, computed, nextTick } from "vue";
+import { invoke } from "@tauri-apps/api/core";
+import { listen } from "@tauri-apps/api/event";
+import { getCurrentWebviewWindow } from "@tauri-apps/api/webviewWindow";
 import { useAppShell } from "./composables/useAppShell";
 import { 
   projectRootPath, 
@@ -10,10 +13,13 @@ import {
   chillSettings,
   globalShortcuts,
   requestNavigateTab,
+  enqueueEditorDropPaths,
+  enqueueSqlHelperLogPath,
   matchShortcut,
   Icons
 } from "@vinx/sdk";
 import { usePluginManager } from "./utils/plugin-manager";
+import { routeDroppedFiles } from "./utils/drop-router";
 
 // Components
 import SettingsTab from "./components/SettingsTab.vue";
@@ -145,6 +151,33 @@ const handleGlobalKeyUp = (e: KeyboardEvent) => {
   if (e.code === 'Space') isGlobalSmoking.value = false;
 };
 
+const isDraggingExternalFile = vueRef(false);
+
+const handleDroppedPaths = async (paths: string[]) => {
+  if (!paths || paths.length === 0) return;
+
+  const routed = routeDroppedFiles(paths);
+  if (routed.sqlLogPath) {
+    enqueueSqlHelperLogPath(routed.sqlLogPath);
+    if (allTabs.value.includes("SQL-Helper")) {
+      initializedTabs["SQL-Helper"] = true;
+      currentTab.value = "SQL-Helper";
+    }
+    await nextTick();
+    window.dispatchEvent(new CustomEvent("vinx:sql-drop-log"));
+  }
+
+  if (routed.editorPaths.length > 0) {
+    enqueueEditorDropPaths(routed.editorPaths);
+    if (!routed.sqlLogPath && allTabs.value.includes("Editor")) {
+      initializedTabs["Editor"] = true;
+      currentTab.value = "Editor";
+    }
+    await nextTick();
+    window.dispatchEvent(new CustomEvent("vinx:editor-drop-files"));
+  }
+};
+
 const handleGlobalDragOver = (e: DragEvent) => {
   e.preventDefault();
   if (e.dataTransfer) {
@@ -152,8 +185,24 @@ const handleGlobalDragOver = (e: DragEvent) => {
   }
 };
 
-const handleGlobalDrop = (e: DragEvent) => {
+const handleGlobalDrop = async (e: DragEvent) => {
   e.preventDefault();
+  isDraggingExternalFile.value = false;
+  if (currentTab.value === "Compare") return;
+
+  const files = e.dataTransfer?.files;
+  if (!files || files.length === 0) return;
+
+  const paths: string[] = [];
+  for (let i = 0; i < files.length; i++) {
+    const f = files[i] as any;
+    if (f?.path && typeof f.path === "string") {
+      paths.push(f.path);
+    }
+  }
+  if (paths.length > 0) {
+    await handleDroppedPaths(paths);
+  }
 };
 
 
@@ -170,6 +219,9 @@ watch(requestNavigateTab, (tab) => {
     requestNavigateTab.value = '';
   }
 });
+
+let unlistenGlobalDrop: (() => void) | null = null;
+let unlistenExternalDrop: (() => void) | null = null;
 
 onMounted(async () => {
   // Load plugins dynamically
@@ -190,6 +242,52 @@ onMounted(async () => {
   window.addEventListener("dragover", handleGlobalDragOver, false);
   window.addEventListener("dragenter", handleGlobalDragOver, false);
   window.addEventListener("drop", handleGlobalDrop, false);
+
+  try {
+    const appWindow = getCurrentWebviewWindow();
+    unlistenGlobalDrop = await appWindow.onDragDropEvent((event) => {
+      if (event.payload.type === "enter" || event.payload.type === "over") {
+        if (currentTab.value !== "Compare") {
+          isDraggingExternalFile.value = true;
+        }
+        return;
+      }
+      if (event.payload.type === "leave") {
+        isDraggingExternalFile.value = false;
+        return;
+      }
+      if (event.payload.type !== "drop") return;
+      isDraggingExternalFile.value = false;
+      if (currentTab.value === "Compare") return;
+
+      const paths = event.payload.paths || [];
+      if (paths.length === 0) return;
+
+      void handleDroppedPaths(paths);
+    });
+  } catch (err) {
+    console.warn("[App] Tauri global drag-drop listener unavailable:", err);
+  }
+
+  try {
+    unlistenExternalDrop = await listen<string[]>("external-file-drop", (event) => {
+      const paths = Array.isArray(event.payload) ? event.payload : [];
+      if (paths.length > 0) {
+        void handleDroppedPaths(paths);
+      }
+    });
+  } catch (err) {
+    console.warn("[App] External file drop listener unavailable:", err);
+  }
+
+  try {
+    const startupFiles = await invoke<string[]>("take_startup_files");
+    if (Array.isArray(startupFiles) && startupFiles.length > 0) {
+      await handleDroppedPaths(startupFiles);
+    }
+  } catch (err) {
+    console.warn("[App] Startup files check unavailable:", err);
+  }
 });
 
 onUnmounted(() => {
@@ -198,6 +296,14 @@ onUnmounted(() => {
   window.removeEventListener("dragover", handleGlobalDragOver, false);
   window.removeEventListener("dragenter", handleGlobalDragOver, false);
   window.removeEventListener("drop", handleGlobalDrop, false);
+  if (unlistenGlobalDrop) {
+    unlistenGlobalDrop();
+    unlistenGlobalDrop = null;
+  }
+  if (unlistenExternalDrop) {
+    unlistenExternalDrop();
+    unlistenExternalDrop = null;
+  }
 });
 </script>
 
@@ -297,6 +403,18 @@ onUnmounted(() => {
     </Teleport>
 
     <GlobalLoading />
+
+    <Teleport to="body">
+      <transition name="fade">
+        <div v-if="isDraggingExternalFile" class="global-drop-overlay">
+          <div class="global-drop-card">
+            <span class="global-drop-icon" v-html="Icons.File"></span>
+            <div class="global-drop-title">Drop files to open</div>
+            <div class="global-drop-hint">.log -> SQL-Helper &nbsp;|&nbsp; Any text file -> Editor</div>
+          </div>
+        </div>
+      </transition>
+    </Teleport>
   </div>
 </template>
 
@@ -400,4 +518,42 @@ html, body {
 /* Transitions */
 .fade-enter-active, .fade-leave-active { transition: opacity 0.2s ease; }
 .fade-enter-from, .fade-leave-to { opacity: 0; }
+
+/* Global Drag & Drop Overlay */
+.global-drop-overlay {
+  position: fixed;
+  inset: 0;
+  z-index: 9998;
+  background: rgba(15, 23, 42, 0.55);
+  backdrop-filter: blur(4px);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  pointer-events: none;
+}
+.global-drop-card {
+  padding: 28px 42px;
+  border-radius: 14px;
+  border: 2px dashed var(--accent-color, #6366f1);
+  background: var(--container-bg, #1e293b);
+  color: var(--text-color, #f8fafc);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 8px;
+  box-shadow: 0 20px 50px rgba(0, 0, 0, 0.45);
+}
+.global-drop-icon {
+  opacity: 0.9;
+  transform: scale(1.4);
+  margin-bottom: 4px;
+}
+.global-drop-title {
+  font-size: 1rem;
+  font-weight: 700;
+}
+.global-drop-hint {
+  font-size: 0.78rem;
+  opacity: 0.75;
+}
 </style>

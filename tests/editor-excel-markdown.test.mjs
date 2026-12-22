@@ -74,6 +74,19 @@ describe('Editor Excel Mode & Markdown Conversion', () => {
         '| A01 | First Line<br>Second Line |',
       ].join('\n')
     );
+
+    // Trims trailing empty cells per row even when another row is wider
+    const raggedGrid = [
+      ['No', 'Table', 'Type', 'Extra1', 'Extra2', 'Extra3'],
+      ['', 'R_BUNRUI2', 'USER_TABLE', '', '', '\u200B'],
+    ];
+    expect(gridToMarkdownTable(raggedGrid)).toBe(
+      [
+        '| No | Table | Type | Extra1 | Extra2 | Extra3 |',
+        '| --- | --- | --- | --- | --- | --- |',
+        '|  | R_BUNRUI2 | USER_TABLE |',
+      ].join('\n')
+    );
   });
 
   it('converts code and plain text files into readable Markdown', () => {

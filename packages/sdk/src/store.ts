@@ -62,6 +62,68 @@ export const globalShortcuts = ref({
 });
 
 export const requestNavigateTab = ref<string>('');
+export const pendingEditorDropPaths = ref<string[]>([]);
+export const pendingSqlHelperLogPath = ref<string>('');
+
+const GLOBAL_DROP_QUEUE_KEY = '__vinxGlobalDropQueue';
+
+interface GlobalDropQueue {
+    editorPaths: string[];
+    sqlLogPath: string;
+}
+
+function getGlobalDropQueue(): GlobalDropQueue {
+    const g = globalThis as Record<string, any>;
+    if (!g[GLOBAL_DROP_QUEUE_KEY]) {
+        g[GLOBAL_DROP_QUEUE_KEY] = { editorPaths: [], sqlLogPath: '' };
+    }
+    return g[GLOBAL_DROP_QUEUE_KEY] as GlobalDropQueue;
+}
+
+export function enqueueEditorDropPaths(paths: string[]) {
+    const clean = (paths || []).map((p) => String(p || '').trim()).filter(Boolean);
+    if (clean.length === 0) return;
+    const queue = getGlobalDropQueue();
+    queue.editorPaths.push(...clean);
+    pendingEditorDropPaths.value = [...queue.editorPaths];
+    if (typeof window !== 'undefined') {
+        window.dispatchEvent(new CustomEvent('vinx:editor-drop-files'));
+    }
+}
+
+export function consumeEditorDropPaths(): string[] {
+    const queue = getGlobalDropQueue();
+    const merged = [...queue.editorPaths, ...pendingEditorDropPaths.value]
+        .map((p) => String(p || '').trim())
+        .filter(Boolean);
+    const unique = Array.from(new Set(merged));
+    queue.editorPaths = [];
+    if (pendingEditorDropPaths.value.length > 0) {
+        pendingEditorDropPaths.value = [];
+    }
+    return unique;
+}
+
+export function enqueueSqlHelperLogPath(path: string) {
+    const clean = String(path || '').trim();
+    if (!clean) return;
+    const queue = getGlobalDropQueue();
+    queue.sqlLogPath = clean;
+    pendingSqlHelperLogPath.value = clean;
+    if (typeof window !== 'undefined') {
+        window.dispatchEvent(new CustomEvent('vinx:sql-drop-log'));
+    }
+}
+
+export function consumeSqlHelperLogPath(): string {
+    const queue = getGlobalDropQueue();
+    const target = (queue.sqlLogPath || pendingSqlHelperLogPath.value || '').trim();
+    queue.sqlLogPath = '';
+    if (pendingSqlHelperLogPath.value) {
+        pendingSqlHelperLogPath.value = '';
+    }
+    return target;
+}
 
 
 // Git / Source Control State

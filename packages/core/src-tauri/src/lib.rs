@@ -1,7 +1,11 @@
 use std::fs;
-use std::path::Path;
+use std::io::{Read, Write};
+use std::net::{SocketAddr, TcpListener, TcpStream};
+use std::path::{Path, PathBuf};
+use std::sync::Mutex;
+use std::time::Duration;
 use serde::{Deserialize, Serialize};
-use tauri::Manager;
+use tauri::{Emitter, Manager};
 mod db;
 mod search;
 mod system_control;
@@ -558,6 +562,103 @@ fn open_excel_at_sheet(path: String, sheet_name: String) -> Result<(), String> {
 }
 
 
+struct StartupDropFiles(Mutex<Vec<String>>);
+
+fn instance_port_file() -> PathBuf {
+    std::env::temp_dir().join("vinx_universal_drop_ipc.port")
+}
+
+fn collect_cli_file_paths() -> Vec<String> {
+    std::env::args()
+        .skip(1)
+        .filter_map(|arg| {
+            let trimmed = arg.trim().trim_matches('"').to_string();
+            if trimmed.is_empty() || trimmed.starts_with('-') {
+                return None;
+            }
+            if Path::new(&trimmed).is_file() {
+                Some(trimmed)
+            } else {
+                None
+            }
+        })
+        .collect()
+}
+
+fn try_forward_to_running_instance(paths: &[String]) -> bool {
+    if paths.is_empty() {
+        return false;
+    }
+    let port_str = match fs::read_to_string(instance_port_file()) {
+        Ok(s) => s,
+        Err(_) => return false,
+    };
+    let port: u16 = match port_str.trim().parse() {
+        Ok(p) if p > 0 => p,
+        _ => return false,
+    };
+    let addr = SocketAddr::from(([127, 0, 0, 1], port));
+    let mut stream = match TcpStream::connect_timeout(&addr, Duration::from_millis(250)) {
+        Ok(s) => s,
+        Err(_) => return false,
+    };
+    let _ = stream.set_write_timeout(Some(Duration::from_millis(500)));
+    let payload = match serde_json::to_vec(paths) {
+        Ok(v) => v,
+        Err(_) => return false,
+    };
+    stream.write_all(&payload).is_ok()
+}
+
+fn start_drop_ipc_server(app_handle: tauri::AppHandle) {
+    let listener = match TcpListener::bind("127.0.0.1:0") {
+        Ok(l) => l,
+        Err(_) => return,
+    };
+    let port = match listener.local_addr() {
+        Ok(addr) => addr.port(),
+        Err(_) => return,
+    };
+    let _ = fs::write(instance_port_file(), port.to_string());
+
+    std::thread::spawn(move || {
+        for incoming in listener.incoming() {
+            let stream = match incoming {
+                Ok(s) => s,
+                Err(_) => continue,
+            };
+            let _ = stream.set_read_timeout(Some(Duration::from_millis(500)));
+            let mut buf = Vec::new();
+            if stream.take(65536).read_to_end(&mut buf).is_err() {
+                continue;
+            }
+            let paths: Vec<String> = match serde_json::from_slice(&buf) {
+                Ok(p) => p,
+                Err(_) => continue,
+            };
+            let valid_paths: Vec<String> = paths
+                .into_iter()
+                .filter(|p| Path::new(p).is_file())
+                .collect();
+            if valid_paths.is_empty() {
+                continue;
+            }
+            if let Some(window) = app_handle.get_webview_window("main") {
+                let _ = window.unminimize();
+                let _ = window.show();
+                let _ = window.set_focus();
+            }
+            let _ = app_handle.emit("external-file-drop", valid_paths);
+        }
+    });
+}
+
+#[tauri::command]
+fn take_startup_files(state: tauri::State<'_, StartupDropFiles>) -> Vec<String> {
+    let mut guard = state.0.lock().unwrap_or_else(|e| e.into_inner());
+    std::mem::take(&mut *guard)
+}
+
 #[tauri::command]
 fn create_dir_all(path: String) -> Result<(), String> {
     fs::create_dir_all(path).map_err(|e| e.to_string())
@@ -565,9 +666,16 @@ fn create_dir_all(path: String) -> Result<(), String> {
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
+    let startup_files = collect_cli_file_paths();
+    if try_forward_to_running_instance(&startup_files) {
+        return;
+    }
+
     tauri::Builder::default()
+        .manage(StartupDropFiles(Mutex::new(startup_files)))
         .setup(|app| {
             db::init_db(app.handle())?;
+            start_drop_ipc_server(app.handle().clone());
             Ok(())
         })
         .plugin(tauri_plugin_opener::init())
@@ -579,6 +687,7 @@ pub fn run() {
             get_settings,
             save_settings,
             get_app_config_dir,
+            take_startup_files,
             save_file_content,
             create_dir_all,
             open_excel_at_sheet,

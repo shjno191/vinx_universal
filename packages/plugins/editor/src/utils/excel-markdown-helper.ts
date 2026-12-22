@@ -276,11 +276,12 @@ export function isTabularText(text: string): boolean {
 }
 
 /**
- * Cleans excess whitespace (spaces, tabs, non-breaking & full-width spaces)
+ * Cleans excess whitespace (spaces, tabs, non-breaking, full-width, zero-width chars)
  * and escapes Markdown table cell content.
  */
 function formatMarkdownCell(value: string): string {
   const lines = (value ?? '')
+    .replace(/[\u200B-\u200D\u2060\uFEFF]/g, '')
     .replace(/\r\n|\r/g, '\n')
     .split('\n')
     .map((line) =>
@@ -293,9 +294,17 @@ function formatMarkdownCell(value: string): string {
   return lines.join('<br>').replace(/\|/g, '\\|');
 }
 
+function trimTrailingEmptyCells(cells: string[]): string[] {
+  let end = cells.length;
+  while (end > 1 && cells[end - 1] === '') {
+    end--;
+  }
+  return cells.slice(0, end);
+}
+
 /**
  * Converts a 2D table grid into a compact GitHub-Flavored Markdown table,
- * dropping completely empty rows and columns and omitting extra padding spaces.
+ * dropping completely empty rows/columns and trimming trailing empty cells per row.
  */
 export function gridToMarkdownTable(rows: string[][]): string {
   if (rows.length === 0) return '';
@@ -330,9 +339,12 @@ export function gridToMarkdownTable(rows: string[][]): string {
 
   const renderRow = (cells: string[]) => `| ${cells.join(' | ')} |`;
 
-  const headerLine = renderRow(compactedRows[0]);
-  const separatorLine = `| ${Array(nonEmptyColIndices.length).fill('---').join(' | ')} |`;
-  const bodyLines = compactedRows.slice(1).map(renderRow);
+  const headerCells = trimTrailingEmptyCells(compactedRows[0]);
+  const headerLine = renderRow(headerCells);
+  const separatorLine = `| ${Array(headerCells.length).fill('---').join(' | ')} |`;
+  const bodyLines = compactedRows
+    .slice(1)
+    .map((row) => renderRow(trimTrailingEmptyCells(row)));
 
   return [headerLine, separatorLine, ...bodyLines].join('\n');
 }

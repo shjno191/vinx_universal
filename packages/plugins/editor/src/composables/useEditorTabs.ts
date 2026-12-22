@@ -4,7 +4,6 @@ import {
   triggerEditorReload,
   useFileSystem
 } from '@vinx/sdk';
-import { alignCsv } from '../utils/csv-helper';
 
 export interface Tab {
   id: string;
@@ -18,15 +17,19 @@ export interface Tab {
   diffData?: { original: string; modified: string };
   pane?: 'left' | 'right';
   isTemp?: boolean;
-  rawCsvContent?: string;
-  isCsvFormatted?: boolean;
   isExcelMode?: boolean;
   excelUndoStack?: string[];
   excelRedoStack?: string[];
+  preMarkdownSnapshot?: {
+    content: string;
+    language: string;
+    isExcelMode: boolean;
+    isModified: boolean;
+  };
 }
 
 export function useEditorTabs() {
-  const { readFileWithEncoding, writeFileWithEncoding } = useFileSystem();
+  const { readFile, readFileWithEncoding, writeFileWithEncoding } = useFileSystem();
 
   // --- State ---
   const tabs = ref<Tab[]>([
@@ -144,7 +147,17 @@ export function useEditorTabs() {
         return;
       }
 
-      const { content, encoding } = await readFileWithEncoding(path);
+      let content = '';
+      let encoding = 'UTF-8';
+      try {
+        const res = await readFileWithEncoding(path);
+        content = res.content;
+        encoding = res.encoding || 'UTF-8';
+      } catch (encErr) {
+        console.warn('[EditorTabs] readFileWithEncoding failed, falling back to readFile:', encErr);
+        content = await readFile(path);
+        encoding = 'UTF-8';
+      }
       const name = path.split(/[/\\]/).pop() || path;
       const ext = path.split('.').pop() || '';
       
@@ -163,22 +176,7 @@ export function useEditorTabs() {
         }
       }
 
-      let initialContent = content;
-      const isCsv = ext.toLowerCase() === 'csv' || ext.toLowerCase() === 'tsv';
-      if (isCsv && initialContent) {
-        try {
-          initialContent = alignCsv(initialContent).text;
-        } catch (_) {}
-      }
-
-      const id = addTab(name, initialContent, getFileLanguage(ext), path, focusedPane.value, isTemp, encoding || 'UTF-8');
-      if (isCsv) {
-        const added = tabs.value.find(t => t.id === id);
-        if (added) {
-          added.rawCsvContent = content;
-          added.isCsvFormatted = true;
-        }
-      }
+      const id = addTab(name, content, getFileLanguage(ext), path, focusedPane.value, isTemp, encoding || 'UTF-8');
       return id;
     } catch (e) {
       console.error('[EditorTabs] Failed to open file:', e);

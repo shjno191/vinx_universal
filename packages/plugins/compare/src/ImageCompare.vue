@@ -336,7 +336,7 @@ const handleSlotClick = (index: number) => {
 };
 
 const clearImages = async () => {
-  const confirmed = await window.confirm("Bạn có chắc chắn muốn xóa tất cả ảnh không?");
+  const confirmed = await window.confirm('Are you sure you want to clear all images?');
   if (!confirmed) return;
   images.value.forEach(url => { if(url) URL.revokeObjectURL(url) });
   images.value = [null, null, null, null];
@@ -472,7 +472,7 @@ defineExpose({
         :title="'Workspace ' + (index + 1)"
       >
         {{ index + 1 }}
-        <button class="remove-ws-btn" v-if="workspaces.length > 1" @click.stop="deleteWorkspace(ws.id)">×</button>
+        <button class="remove-ws-btn" v-if="workspaces.length > 1" @click.stop="deleteWorkspace(ws.id)">�~</button>
       </div>
       <button class="add-ws-btn" @click="createWorkspace" title="New Workspace">
         <span v-html="Icons.Plus"></span>
@@ -554,7 +554,7 @@ defineExpose({
                 {{ lockedBaseIndex === idx ? 'UNBASE' : 'SET BASE' }}
               </button>
 
-              <button class="remove-btn" @click.stop="removeImage(idx)">×</button>
+              <button class="remove-btn" @click.stop="removeImage(idx)">�~</button>
             </div>
           </template>
           <template v-else>

@@ -33,6 +33,13 @@ import {
   deleteGridColumns,
   convertContentToMarkdown
 } from './utils/excel-markdown-helper';
+import {
+  normalizeSearchRoot,
+  groupSearchMatchesByFile,
+  renderHighlightedPreview,
+  type EditorSearchMatch,
+  type SearchInFilesResponse
+} from './utils/editor-search-helper';
 import { findJavaDefinitionInText } from './utils/java-definition-helper';
 
 // Sub-components
@@ -140,8 +147,23 @@ const {
 const searchQuery = ref('');
 const activeSidebar = ref<'explorer' | 'search'>('explorer');
 const searchContentQuery = ref('');
-const searchContentResults = ref<any[]>([]);
+const searchContentResults = ref<EditorSearchMatch[]>([]);
 const isSearchingContent = ref(false);
+const searchCaseSensitive = ref(false);
+const searchWholeWord = ref(false);
+const searchIncludePattern = ref('');
+const searchError = ref('');
+const searchStats = ref<{
+  totalMatches: number;
+  fileCount: number;
+  scannedFiles: number;
+  truncated: boolean;
+  elapsedMs: number;
+} | null>(null);
+const collapsedSearchFiles = ref<Set<string>>(new Set());
+const groupedSearchResults = computed(() => groupSearchMatchesByFile(searchContentResults.value));
+let searchRequestSeq = 0;
+let searchDebounceTimer: ReturnType<typeof setTimeout> | null = null;
 
 const activeEditorTheme = ref(globalTheme.value === 'dark' ? 'vs-dark' : 'vs-light');
 const editors = { left: null as any, right: null as any };
@@ -998,7 +1020,7 @@ const getSelectedRangeSummary = (pane: 'left' | 'right'): string => {
   if (!r || (r.startRow === r.endRow && r.startCol === r.endCol)) return '';
   const rowCount = Math.abs(r.endRow - r.startRow) + 1;
   const colCount = Math.abs(r.endCol - r.startCol) + 1;
-  return `${rowCount}~${colCount}`;
+  return `${rowCount}ï¿½~${colCount}`;
 };
 
 const isExcelCellInSelection = (
@@ -1973,59 +1995,137 @@ const handleKeyDown = (e: KeyboardEvent) => {
   }
 };
 
-const performGlobalSearch = async () => {
-    const root = gitTabRepoPath.value || projectRootPath.value;
-    if (!searchContentQuery.value.trim() || !root) return;
-    
-    isSearchingContent.value = true;
+const clearGlobalSearch = () => {
+    if (searchDebounceTimer) {
+        clearTimeout(searchDebounceTimer);
+        searchDebounceTimer = null;
+    }
+    searchRequestSeq++;
+    searchContentQuery.value = '';
     searchContentResults.value = [];
-    
-    try {
-        // Use git grep with -- to search in current directory
-        // Added --ignore-case (-i) and --line-number (-n)
-        const raw = await invoke('git_execute', {
-            args: ['grep', '-n', '-i', '--fixed-strings', '--context=0', '--untracked', searchContentQuery.value.trim(), '--', '.'],
-            cwd: root
-        }).catch(err => {
-            // git grep returns exit code 1 if no matches are found, which Tauri might treat as an error
-            if (err.toString().includes('1') || err.toString().includes('status 1')) {
-                return '';
-            }
-            throw err;
-        }) as string;
-        
-        if (!raw) {
-            searchContentResults.value = [];
-            return;
-        }
+    searchStats.value = null;
+    searchError.value = '';
+    collapsedSearchFiles.value = new Set();
+    isSearchingContent.value = false;
+};
 
-        const lines = raw.split('\n').filter(l => l.trim()).slice(0, 500);
-        searchContentResults.value = lines.map(line => {
-            const firstColon = line.indexOf(':');
-            const secondColon = line.indexOf(':', firstColon + 1);
-            if (firstColon === -1 || secondColon === -1) return null;
-            
-            const path = line.substring(0, firstColon);
-            const lineNum = parseInt(line.substring(firstColon + 1, secondColon));
-            const content = line.substring(secondColon + 1).trim();
-            
-            return {
-                path,
-                fullPath: root + '/' + path,
-                line: lineNum,
-                content
-            };
-        }).filter(r => r !== null);
+const toggleSearchFileCollapse = (filePath: string) => {
+    const next = new Set(collapsedSearchFiles.value);
+    if (next.has(filePath)) {
+        next.delete(filePath);
+    } else {
+        next.add(filePath);
+    }
+    collapsedSearchFiles.value = next;
+};
+
+const performGlobalSearch = async () => {
+    if (searchDebounceTimer) {
+        clearTimeout(searchDebounceTimer);
+        searchDebounceTimer = null;
+    }
+
+    const query = searchContentQuery.value.trim();
+    const root = normalizeSearchRoot(projectRootPath.value, gitTabRepoPath.value);
+
+    if (!query) {
+        searchRequestSeq++;
+        searchContentResults.value = [];
+        searchStats.value = null;
+        searchError.value = '';
+        isSearchingContent.value = false;
+        return;
+    }
+
+    if (!root) {
+        searchContentResults.value = [];
+        searchStats.value = null;
+        searchError.value = 'Open a project folder in Explorer before searching.';
+        isSearchingContent.value = false;
+        return;
+    }
+
+    const reqId = ++searchRequestSeq;
+    isSearchingContent.value = true;
+    searchError.value = '';
+
+    try {
+        const res = await invoke<SearchInFilesResponse>('search_in_files', {
+            request: {
+                rootPath: root,
+                query,
+                caseSensitive: searchCaseSensitive.value,
+                wholeWord: searchWholeWord.value,
+                includePattern: searchIncludePattern.value.trim(),
+                maxResults: 500
+            }
+        });
+
+        if (reqId !== searchRequestSeq) return;
+
+        searchContentResults.value = res.matches || [];
+        collapsedSearchFiles.value = new Set();
+        const fileCount = new Set(searchContentResults.value.map(m => m.path)).size;
+        searchStats.value = {
+            totalMatches: res.totalMatches,
+            fileCount,
+            scannedFiles: res.scannedFiles,
+            truncated: res.truncated,
+            elapsedMs: res.elapsedMs
+        };
     } catch (e) {
+        if (reqId !== searchRequestSeq) return;
         console.error('Global search failed:', e);
         searchContentResults.value = [];
+        searchStats.value = null;
+        searchError.value = e instanceof Error ? e.message : String(e);
     } finally {
-        isSearchingContent.value = false;
+        if (reqId === searchRequestSeq) {
+            isSearchingContent.value = false;
+        }
     }
 };
 
-const handleGlobalSearchClick = (res: any) => {
-    openFileByPath(res.fullPath);
+watch(
+    [searchContentQuery, searchCaseSensitive, searchWholeWord, searchIncludePattern],
+    ([q]) => {
+        if (activeSidebar.value !== 'search') return;
+        if (searchDebounceTimer) {
+            clearTimeout(searchDebounceTimer);
+            searchDebounceTimer = null;
+        }
+        const trimmed = (q || '').trim();
+        if (!trimmed) {
+            searchRequestSeq++;
+            searchContentResults.value = [];
+            searchStats.value = null;
+            searchError.value = '';
+            isSearchingContent.value = false;
+            return;
+        }
+        if (trimmed.length < 2) return;
+        searchDebounceTimer = setTimeout(() => {
+            performGlobalSearch();
+        }, 250);
+    }
+);
+
+const handleGlobalSearchClick = async (res: EditorSearchMatch) => {
+    await openFileByPath(res.fullPath);
+    await nextTick();
+    const targetPane = focusedPane.value || 'left';
+    const editor = editors[targetPane] || editors.left;
+    if (!editor) return;
+
+    const lineNumber = Math.max(1, res.line || 1);
+    const column = Math.max(1, res.column || 1);
+    const endColumn = column + Math.max(1, res.matchLength || 1);
+
+    editor.setPosition({ lineNumber, column });
+    editor.setSelection(new monaco.Range(lineNumber, column, lineNumber, endColumn));
+    editor.revealPositionInCenter({ lineNumber, column }, monaco.editor.ScrollType.Smooth);
+    editor.focus();
+    highlightLineBriefly(editor, lineNumber);
 };
 
 const handleSidebarClick = (sidebar: 'explorer' | 'search') => {
@@ -2615,34 +2715,114 @@ const handleContainerDrop = async (e: DragEvent) => {
       <template v-else-if="activeSidebar === 'search'">
         <div class="explorer-header">
           <span class="explorer-title">SEARCH</span>
+          <button
+            v-if="searchContentQuery || searchContentResults.length > 0"
+            class="explorer-action-btn"
+            @click="clearGlobalSearch"
+            title="Clear search"
+          >
+            <span v-html="Icons.Trash"></span>
+          </button>
         </div>
         <div class="search-sidebar-body">
           <div class="search-input-container">
-            <input 
+            <input
               id="global-search-input"
-              v-model="searchContentQuery" 
-              class="search-content-input" 
-              placeholder="Search in files..." 
+              v-model="searchContentQuery"
+              class="search-content-input"
+              placeholder="Search in files..."
               @keydown.enter="performGlobalSearch"
+              @keydown.escape="clearGlobalSearch"
             />
-            <button class="search-btn" @click="performGlobalSearch" :disabled="isSearchingContent">
-                <span v-if="isSearchingContent" class="spinner-small"></span>
-                <span v-else v-html="Icons.Search"></span>
+            <button
+              class="search-opt-btn"
+              :class="{ active: searchCaseSensitive }"
+              @click="searchCaseSensitive = !searchCaseSensitive"
+              title="Match Case (Aa)"
+            >
+              Aa
+            </button>
+            <button
+              class="search-opt-btn"
+              :class="{ active: searchWholeWord }"
+              @click="searchWholeWord = !searchWholeWord"
+              title="Match Whole Word"
+            >
+              W
+            </button>
+            <button
+              class="search-btn"
+              @click="performGlobalSearch"
+              :disabled="isSearchingContent || !searchContentQuery.trim()"
+              title="Search (Enter)"
+            >
+              <span v-if="isSearchingContent" class="spinner-small"></span>
+              <span v-else v-html="Icons.Search"></span>
             </button>
           </div>
+
+          <div class="search-filter-row">
+            <input
+              v-model="searchIncludePattern"
+              class="search-include-input"
+              placeholder="Files to include (e.g. *.java, *.vue, .sql)"
+              @keydown.enter="performGlobalSearch"
+            />
+          </div>
+
+          <div v-if="searchError" class="search-error-banner">
+            {{ searchError }}
+          </div>
+          <div v-else-if="searchStats" class="search-summary-bar">
+            <span>
+              {{ searchStats.totalMatches }} {{ searchStats.totalMatches === 1 ? 'result' : 'results' }}
+              in {{ searchStats.fileCount }} {{ searchStats.fileCount === 1 ? 'file' : 'files' }}
+              ({{ searchStats.elapsedMs }}ms)
+            </span>
+            <span v-if="searchStats.truncated" class="search-truncated-badge" title="Showing first 500 matches">
+              500+
+            </span>
+          </div>
+
           <div class="search-results-list">
-            <div v-if="searchContentResults.length === 0 && !isSearchingContent" class="no-results">
-              {{ searchContentQuery ? 'No results found' : 'Type to search...' }}
+            <div v-if="!normalizeSearchRoot(projectRootPath, gitTabRepoPath)" class="no-results">
+              Open a folder in Explorer to search
             </div>
-            <div v-for="(res, idx) in searchContentResults" :key="idx" class="search-result-item" @click="handleGlobalSearchClick(res)">
-                <div class="search-result-file">
-                    <span class="file-icon" v-html="Icons.File"></span>
-                    <span class="file-name">{{ res.path }}</span>
+            <div v-else-if="groupedSearchResults.length === 0 && !isSearchingContent && !searchError" class="no-results">
+              {{ searchContentQuery.trim() ? 'No results found' : 'Type 2+ chars or press Enter to search...' }}
+            </div>
+
+            <div
+              v-for="group in groupedSearchResults"
+              :key="group.path"
+              class="search-file-group"
+            >
+              <div
+                class="search-file-header"
+                @click="toggleSearchFileCollapse(group.path)"
+                :title="group.path"
+              >
+                <span class="search-chevron">{{ collapsedSearchFiles.has(group.path) ? '>' : 'v' }}</span>
+                <span class="file-icon" v-html="Icons.File"></span>
+                <span class="search-file-name">{{ group.fileName }}</span>
+                <span v-if="group.dirPath" class="search-file-dir">{{ group.dirPath }}</span>
+                <span class="search-file-count">{{ group.matches.length }}</span>
+              </div>
+
+              <div v-if="!collapsedSearchFiles.has(group.path)" class="search-file-matches">
+                <div
+                  v-for="(res, idx) in group.matches"
+                  :key="`${group.path}:${res.line}:${res.column}:${idx}`"
+                  class="search-result-line"
+                  @click="handleGlobalSearchClick(res)"
+                >
+                  <span class="line-number">{{ res.line }}</span>
+                  <span
+                    class="content-preview"
+                    v-html="renderHighlightedPreview(res.preview, res.previewMatchStart, res.matchLength)"
+                  ></span>
                 </div>
-                <div class="search-result-preview">
-                    <span class="line-number">{{ res.line }}:</span>
-                    <span class="content-preview">{{ res.content }}</span>
-                </div>
+              </div>
             </div>
           </div>
         </div>
@@ -3340,20 +3520,36 @@ const handleContainerDrop = async (e: DragEvent) => {
 .file-name { font-size: 0.85rem; font-weight: 700; color: var(--text-color); }
 .file-path { font-size: 0.65rem; opacity: 0.4; }
 .palette-icon { opacity: 0.5; display: flex; }
-.search-sidebar-body { flex: 1; display: flex; flex-direction: column; overflow: hidden; padding: 10px; }
-.search-input-container { display: flex; gap: 4px; margin-bottom: 15px; }
-.search-content-input { flex: 1; background: var(--input-bg); border: 1px solid rgba(255,255,255,0.1); border-radius: 4px; color: var(--text-color); padding: 4px 8px; font-size: 0.75rem; outline: none; }
+.search-sidebar-body { flex: 1; display: flex; flex-direction: column; overflow: hidden; padding: 8px; gap: 6px; }
+.search-input-container { display: flex; gap: 4px; align-items: center; }
+.search-content-input { flex: 1; min-width: 0; background: var(--input-bg); border: 1px solid rgba(128,128,128,0.25); border-radius: 4px; color: var(--text-color); padding: 4px 8px; font-size: 0.75rem; outline: none; }
 .search-content-input:focus { border-color: var(--accent-color); }
-.search-btn { background: var(--accent-color); color: white; border: none; border-radius: 4px; width: 28px; height: 28px; display: flex; align-items: center; justify-content: center; cursor: pointer; }
+.search-opt-btn { background: rgba(128,128,128,0.12); color: var(--text-color); border: 1px solid rgba(128,128,128,0.22); border-radius: 4px; min-width: 24px; height: 26px; font-size: 0.68rem; font-weight: 800; cursor: pointer; opacity: 0.7; transition: all 0.15s; }
+.search-opt-btn:hover { opacity: 1; background: rgba(128,128,128,0.22); }
+.search-opt-btn.active { background: var(--accent-color); color: #ffffff; border-color: var(--accent-color); opacity: 1; }
+.search-btn { background: var(--accent-color); color: white; border: none; border-radius: 4px; width: 26px; height: 26px; display: flex; align-items: center; justify-content: center; cursor: pointer; flex-shrink: 0; }
 .search-btn:disabled { opacity: 0.5; cursor: not-allowed; }
-.search-results-list { flex: 1; overflow-y: auto; display: flex; flex-direction: column; gap: 8px; }
-.no-results { text-align: center; opacity: 0.4; font-size: 0.75rem; margin-top: 20px; }
-.search-result-item { padding: 8px; border-radius: 6px; background: rgba(255,255,255,0.03); cursor: pointer; transition: 0.2s; border: 1px solid transparent; }
-.search-result-item:hover { background: rgba(255,255,255,0.06); border-color: rgba(255,255,255,0.1); }
-.search-result-file { display: flex; align-items: center; gap: 6px; font-size: 0.7rem; font-weight: 800; opacity: 0.8; margin-bottom: 4px; }
-.search-result-preview { font-size: 0.7rem; display: flex; gap: 6px; opacity: 0.6; font-family: monospace; }
-.line-number { color: var(--accent-color); font-weight: 800; flex-shrink: 0; }
-.content-preview { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.search-filter-row { display: flex; }
+.search-include-input { flex: 1; min-width: 0; background: var(--input-bg); border: 1px solid rgba(128,128,128,0.2); border-radius: 4px; color: var(--text-color); padding: 3px 8px; font-size: 0.7rem; outline: none; opacity: 0.85; }
+.search-include-input:focus { border-color: var(--accent-color); opacity: 1; }
+.search-summary-bar { display: flex; align-items: center; justify-content: space-between; font-size: 0.68rem; opacity: 0.7; padding: 2px 4px; border-bottom: 1px solid rgba(128,128,128,0.15); }
+.search-truncated-badge { background: rgba(245,158,11,0.2); color: #f59e0b; padding: 1px 6px; border-radius: 999px; font-weight: 800; font-size: 0.65rem; }
+.search-error-banner { font-size: 0.72rem; color: #f43f5e; background: rgba(244,63,94,0.12); border: 1px solid rgba(244,63,94,0.3); border-radius: 6px; padding: 6px 8px; }
+.search-results-list { flex: 1; overflow-y: auto; display: flex; flex-direction: column; gap: 4px; }
+.no-results { text-align: center; opacity: 0.5; font-size: 0.74rem; margin-top: 20px; padding: 0 8px; }
+.search-file-group { display: flex; flex-direction: column; border-radius: 6px; background: rgba(128,128,128,0.05); border: 1px solid rgba(128,128,128,0.12); overflow: hidden; }
+.search-file-header { display: flex; align-items: center; gap: 5px; padding: 5px 7px; cursor: pointer; user-select: none; font-size: 0.72rem; background: rgba(128,128,128,0.08); }
+.search-file-header:hover { background: rgba(128,128,128,0.15); }
+.search-chevron { font-family: monospace; font-size: 0.68rem; opacity: 0.6; width: 10px; text-align: center; flex-shrink: 0; }
+.search-file-name { font-weight: 700; color: var(--text-color); white-space: nowrap; }
+.search-file-dir { font-size: 0.66rem; opacity: 0.5; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; flex: 1; min-width: 0; }
+.search-file-count { font-size: 0.64rem; font-weight: 800; background: rgba(99,102,241,0.18); color: var(--accent-color); padding: 1px 6px; border-radius: 999px; flex-shrink: 0; margin-left: auto; }
+.search-file-matches { display: flex; flex-direction: column; }
+.search-result-line { display: flex; align-items: baseline; gap: 8px; padding: 4px 8px 4px 18px; cursor: pointer; font-family: 'Fira Code', Consolas, monospace; font-size: 0.71rem; transition: background 0.12s; }
+.search-result-line:hover { background: rgba(99,102,241,0.14); }
+.line-number { color: var(--accent-color); font-weight: 800; flex-shrink: 0; min-width: 24px; text-align: right; font-size: 0.68rem; opacity: 0.85; }
+.content-preview { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; opacity: 0.85; }
+:deep(.search-match-hl) { background: rgba(250, 204, 21, 0.35); color: inherit; border-radius: 2px; padding: 0 1px; font-weight: 700; }
 
 .spinner-small { width: 12px; height: 12px; border: 2px solid rgba(255,255,255,0.3); border-top-color: white; border-radius: 50%; animation: spin 0.6s linear infinite; }
 @keyframes spin { to { transform: rotate(360deg); } }

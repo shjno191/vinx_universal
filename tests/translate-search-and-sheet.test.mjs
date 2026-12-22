@@ -10,6 +10,7 @@ import {
   matchSheetCandidate,
   scoreDictionaryEntry,
   filterAndRankFiles,
+  filterAndRankFilesWithMatches,
   highlightSearchText
 } from '../packages/plugins/translate/src/utils/search-utils.ts';
 import {
@@ -483,5 +484,48 @@ describe('Sheet Parser & Translation Engine', () => {
     );
     expect(matchRes.matched).toBe(true);
     expect(matchRes.score).toBeGreaterThanOrEqual(70);
+  });
+
+  it('filters files by embedded sheet names/JP names and restricts ALL SHEETS search to sheet and column names when includeFileName is false', () => {
+    const files = [
+      'C:\\Docs\\01_Master.xlsx',
+      'C:\\Docs\\02_Sales.xlsx'
+    ];
+    const fileSheetsMap = new Map([
+      [
+        'C:\\Docs\\01_Master.xlsx',
+        [
+          { name: 'R_SHIME_KAIKEI', logicalName: '\u7de0\u4f1a\u8a08\u30de\u30b9\u30bf', physicalName: 'R_SHIME_KAIKEI' }
+        ]
+      ],
+      [
+        'C:\\Docs\\02_Sales.xlsx',
+        [
+          { name: 'DT_URIAGE', logicalName: '\u58f2\u4e0a\u5b9f\u7e3e', physicalName: 'DT_URIAGE' }
+        ]
+      ]
+    ]);
+
+    // Filter files by sheet physical name
+    const bySheet = filterAndRankFilesWithMatches(files, 'R_SHIME_KAIKEI', fileSheetsMap);
+    expect(bySheet.map(x => x.file)).toEqual(['C:\\Docs\\01_Master.xlsx']);
+    expect(bySheet[0].matchedSheets).toContain('R_SHIME_KAIKEI');
+
+    // Filter files by sheet Japanese logical name
+    const byJpSheet = filterAndRankFiles(files, '\u58f2\u4e0a\u5b9f\u7e3e', fileSheetsMap);
+    expect(byJpSheet).toEqual(['C:\\Docs\\02_Sales.xlsx']);
+
+    // ALL SHEETS mode (includeFileName: false) ignores fileName but matches sheet & column names
+    const candidate = {
+      name: 'DT_URIAGE',
+      logicalName: '\u58f2\u4e0a\u5b9f\u7e3e',
+      physicalName: 'DT_URIAGE',
+      fileName: '02_Sales.xlsx',
+      columns: new Map([['\u58f2\u4e0a\u91d1\u984d', 'URIAGE_VL']])
+    };
+    expect(matchSheetCandidate(candidate, parseSearchQuery('Sales'), { includeFileName: false }).matched).toBe(false);
+    expect(matchSheetCandidate(candidate, parseSearchQuery('DT_URIAGE'), { includeFileName: false }).matched).toBe(true);
+    expect(matchSheetCandidate(candidate, parseSearchQuery('URIAGE_VL'), { includeFileName: false }).matched).toBe(true);
+    expect(matchSheetCandidate(candidate, parseSearchQuery('\u58f2\u4e0a\u91d1\u984d'), { includeFileName: false }).matched).toBe(true);
   });
 });

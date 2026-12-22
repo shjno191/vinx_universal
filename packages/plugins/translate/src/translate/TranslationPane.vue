@@ -7,8 +7,9 @@ import { parseSheetKey } from '../useTranslateManager';
 import {
   parseSearchQuery,
   matchSheetCandidate,
-  filterAndRankFiles,
-  highlightSearchText
+  filterAndRankFilesWithMatches,
+  highlightSearchText,
+  type FileSheetSummary
 } from '../utils/search-utils';
 
 const props = defineProps<{
@@ -173,8 +174,31 @@ const handleScroll = (side: 'input' | 'result') => {
 };
 
 // == FILTERING LOGIC ========================================================
+const fileSheetsLookup = computed(() => {
+  const map = new Map<string, FileSheetSummary[]>();
+  for (const s of props.allSheets || []) {
+    const fullKey = `${s.file}::${s.name}`;
+    const meta = props.sheetMetadata[fullKey];
+    let list = map.get(s.file);
+    if (!list) {
+      list = [];
+      map.set(s.file, list);
+    }
+    list.push({
+      name: s.name,
+      logicalName: meta?.logicalName,
+      physicalName: meta?.physicalName
+    });
+  }
+  return map;
+});
+
 const filteredFiles = computed(() => {
-  return filterAndRankFiles(props.excelFiles || [], props.fileSearch || '');
+  return filterAndRankFilesWithMatches(
+    props.excelFiles || [],
+    props.fileSearch || '',
+    fileSheetsLookup.value
+  );
 });
 
 interface FilteredSheetItem {
@@ -220,7 +244,8 @@ const filteredSheets = computed<FilteredSheetItem[]>(() => {
         columns: liveCols,
         deepMatchedColumns: deepCols
       },
-      branches
+      branches,
+      { includeFileName: false }
     );
 
     if (res.matched) {
@@ -267,7 +292,8 @@ const otherFilesMatchCount = computed(() => {
         columns: props.advancedDictData?.get(fullKey),
         deepMatchedColumns: props.contentSearchMatches?.get(fullKey)
       },
-      branches
+      branches,
+      { includeFileName: false }
     );
     if (res.matched) count++;
   }
@@ -386,7 +412,7 @@ onUnmounted(() => document.removeEventListener('click', closeContextMenu));
                 :value="fileSearch"
                 @input="emit('update:fileSearch', ($event.target as HTMLInputElement).value)"
                 @keydown.escape="emit('update:fileSearch', '')"
-                placeholder="Filter files..."
+                placeholder="Filter files or sheets..."
               />
               <button
                 v-if="fileSearch"
@@ -394,38 +420,46 @@ onUnmounted(() => document.removeEventListener('click', closeContextMenu));
                 class="clear-inline-btn"
                 title="Clear filter"
               >
-                ✕
+                ?
               </button>
             </div>
 
             <div v-if="!folderPath && excelFiles.length === 0" class="empty-hint">No folder selected</div>
             <div v-else-if="filteredFiles.length === 0" class="empty-hint">No files found</div>
             <div
-              v-for="file in filteredFiles"
-              :key="file"
+              v-for="item in filteredFiles"
+              :key="item.file"
               class="file-item"
-              :class="{ selected: selectedFiles.has(file), 'has-error': Boolean(fileLoadErrors[file]) }"
-              @click="emit('toggleFile', file)"
-              :title="fileLoadErrors[file] ? `${file}\nError: ${fileLoadErrors[file]}` : file"
+              :class="{ selected: selectedFiles.has(item.file), 'has-error': Boolean(fileLoadErrors[item.file]) }"
+              @click="emit('toggleFile', item.file)"
+              :title="fileLoadErrors[item.file] ? `${item.file}\nError: ${fileLoadErrors[item.file]}` : item.file"
             >
               <input
                 type="checkbox"
                 class="file-checkbox"
-                :checked="selectedFiles.has(file)"
+                :checked="selectedFiles.has(item.file)"
                 @click.stop
-                @change="emit('toggleFile', file)"
+                @change="emit('toggleFile', item.file)"
               />
               <div class="file-info-v">
                 <span
                   class="file-name-label"
-                  v-html="renderHighlightedTerm(file.split(/[/\\]/).pop() || file, fileSearch)"
+                  v-html="renderHighlightedTerm(item.file.split(/[/\\]/).pop() || item.file, fileSearch)"
                 ></span>
-                <span class="item-stats loading-text" v-if="loadingFiles.has(file)">loading...</span>
-                <div class="file-error-row" v-else-if="fileLoadErrors[file]">
+                <span class="item-stats loading-text" v-if="loadingFiles.has(item.file)">loading...</span>
+                <div class="file-error-row" v-else-if="fileLoadErrors[item.file]">
                   <span class="item-stats error-text">Load error</span>
-                  <button class="retry-btn" @click.stop="emit('retryFile', file)" title="Retry loading file">Retry</button>
+                  <button class="retry-btn" @click.stop="emit('retryFile', item.file)" title="Retry loading file">Retry</button>
                 </div>
-                <span class="item-stats" v-else-if="fileSheetCounts[file] !== undefined">({{ fileSheetCounts[file] }} sheets)</span>
+                <span class="item-stats" v-else-if="fileSheetCounts[item.file] !== undefined">({{ fileSheetCounts[item.file] }} sheets)</span>
+                <div class="matched-columns" v-if="fileSearch.trim() && item.matchedSheets.length > 0">
+                  <span
+                    class="match-tag"
+                    v-for="sh in item.matchedSheets.slice(0, 3)"
+                    :key="sh"
+                    v-html="renderHighlightedTerm(sh, fileSearch)"
+                  ></span>
+                </div>
               </div>
             </div>
           </div>
@@ -635,7 +669,7 @@ onUnmounted(() => document.removeEventListener('click', closeContextMenu));
                           {{ parseSheetKey(fullKey).sheet }}
                         </span>
                         <button class="remove-sheet-btn" @click.prevent.stop="emit('removeSheet', fullKey)" title="Remove from list">
-                          <span v-html="Icons.Trash2 || Icons.Close || '✕'"></span>
+                          <span v-html="Icons.Trash2 || Icons.Close || '?'"></span>
                         </button>
                       </div>
                     </div>
@@ -654,8 +688,8 @@ onUnmounted(() => document.removeEventListener('click', closeContextMenu));
               <div class="zone-label">
                 {{
                   selectedFiles.size === 0
-                    ? `ALL SHEETS · ${filteredSheets.length} / ${aggregatedSheets.length}`
-                    : `SELECTED FILES (${selectedFiles.size}) · ${filteredSheets.length} / ${aggregatedSheets.length}`
+                    ? `ALL SHEETS ? ${filteredSheets.length} / ${aggregatedSheets.length}`
+                    : `SELECTED FILES (${selectedFiles.size}) ? ${filteredSheets.length} / ${aggregatedSheets.length}`
                 }}
               </div>
               <div class="side-search-box" v-if="excelFiles.length > 0 || aggregatedSheets.length > 0">
@@ -664,7 +698,7 @@ onUnmounted(() => document.removeEventListener('click', closeContextMenu));
                   @input="emit('update:sheetSearch', ($event.target as HTMLInputElement).value)"
                   @keydown.enter="emit('deepSearch', sheetSearch)"
                   @keydown.escape="emit('update:sheetSearch', '')"
-                  placeholder="Search sheet, table JP/EN, or | / space... (Enter: deep search)"
+                  placeholder="Search sheet or column name... (Enter: deep search)"
                 />
                 <button
                   v-if="sheetSearch"
@@ -672,7 +706,7 @@ onUnmounted(() => document.removeEventListener('click', closeContextMenu));
                   class="clear-inline-btn"
                   title="Clear search (Esc)"
                 >
-                  ✕
+                  ?
                 </button>
                 <button
                   class="deep-search-btn"
@@ -794,16 +828,16 @@ onUnmounted(() => document.removeEventListener('click', closeContextMenu));
         @click.stop
       >
         <div class="menu-item" @click="copyFromSheetContext('physical')" v-if="sheetContextMenu.physical">
-          <span v-html="Icons.Copy || '📋'"></span> Copy EN name
+          <span v-html="Icons.Copy || '?'"></span> Copy EN name
           <span class="context-preview">{{ sheetContextMenu.physical }}</span>
         </div>
         <div class="menu-item" @click="copyFromSheetContext('logical')" v-if="sheetContextMenu.logical">
-          <span v-html="Icons.Copy || '📋'"></span> Copy JP name
+          <span v-html="Icons.Copy || '?'"></span> Copy JP name
           <span class="context-preview">{{ sheetContextMenu.logical }}</span>
         </div>
         <div class="menu-divider" style="height: 1px; background: rgba(128,128,128,0.2); margin: 4px 0;"></div>
         <div class="menu-item" @click="openSheetInExcel">
-          <span v-html="Icons.ExternalLink || '↗'"></span> Open Excel Here
+          <span v-html="Icons.ExternalLink || '?'"></span> Open Excel Here
         </div>
       </div>
     </Teleport>

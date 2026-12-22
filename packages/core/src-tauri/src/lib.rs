@@ -3,6 +3,7 @@ use std::path::Path;
 use serde::{Deserialize, Serialize};
 use tauri::Manager;
 mod db;
+mod search;
 mod system_control;
 
 #[derive(Serialize, Deserialize, Debug, Clone)]
@@ -593,6 +594,7 @@ pub fn run() {
             git_execute,
             list_files_in_dir,
             list_excel_files,
+            search::search_in_files,
             get_file_metadata,
             clear_translate_cache,
             system_control::get_system_control,

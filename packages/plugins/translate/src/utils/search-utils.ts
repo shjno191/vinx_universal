@@ -25,6 +25,18 @@ export interface SheetMatchResult {
   matchedColumns: string[];
 }
 
+export interface FileSheetSummary {
+  name: string;
+  logicalName?: string;
+  physicalName?: string;
+}
+
+export interface RankedFileMatch {
+  file: string;
+  score: number;
+  matchedSheets: string[];
+}
+
 const COMBINING_MARKS_REGEX = /[\u0300-\u036f]/g;
 const BOUNDARY_CHAR_REGEX = /[\s_\-./\\:()]/;
 const COMPACT_STRIP_REGEX = /[\s_\-./\\:()]+/g;
@@ -237,8 +249,10 @@ function getColumnEntries(columns?: Iterable<[string, string]> | Record<string, 
  */
 export function matchSheetCandidate(
   candidate: SheetSearchCandidate,
-  branches: SearchBranch[]
+  branches: SearchBranch[],
+  options: { includeFileName?: boolean } = {}
 ): SheetMatchResult {
+  const { includeFileName = true } = options;
   if (branches.length === 0) {
     return {
       matched: true,
@@ -259,7 +273,7 @@ export function matchSheetCandidate(
         scoreTermAgainstText(candidate.name, exTerm, { allowFuzzy: false }) > 0 ||
         scoreTermAgainstText(candidate.logicalName || '', exTerm, { allowFuzzy: false }) > 0 ||
         scoreTermAgainstText(candidate.physicalName || '', exTerm, { allowFuzzy: false }) > 0 ||
-        scoreTermAgainstText(candidate.fileName, exTerm, { allowFuzzy: false }) > 0
+        (includeFileName && scoreTermAgainstText(candidate.fileName, exTerm, { allowFuzzy: false }) > 0)
       );
     });
     if (isExcluded) continue;
@@ -292,8 +306,10 @@ export function matchSheetCandidate(
         if (physScore > termBest) termBest = physScore;
       }
 
-      const fileScore = scoreTermAgainstText(candidate.fileName, term, { allowFuzzy: false }) * 0.45;
-      if (fileScore > termBest) termBest = fileScore;
+      if (includeFileName) {
+        const fileScore = scoreTermAgainstText(candidate.fileName, term, { allowFuzzy: false }) * 0.45;
+        if (fileScore > termBest) termBest = fileScore;
+      }
 
       for (const dCol of deepCols) {
         const deepScore = scoreTermAgainstText(dCol, term, { allowFuzzy: false }) * 0.55;
@@ -422,19 +438,28 @@ export function scoreDictionaryEntry(
 }
 
 /**
- * Filters and ranks Excel file paths by relevance against a search query.
+ * Filters and ranks Excel file paths by relevance against a search query,
+ * optionally matching sheet names and Japanese/English table names inside each file.
  */
-export function filterAndRankFiles(files: string[], rawQuery: string): string[] {
+export function filterAndRankFilesWithMatches(
+  files: string[],
+  rawQuery: string,
+  fileSheetsMap?: Map<string, FileSheetSummary[]>
+): RankedFileMatch[] {
   if (!files || files.length === 0) return [];
   const branches = parseSearchQuery(rawQuery);
-  if (branches.length === 0) return files;
+  if (branches.length === 0) {
+    return files.filter(Boolean).map(file => ({ file, score: 100, matchedSheets: [] }));
+  }
 
-  const scored: Array<{ file: string; score: number; name: string }> = [];
+  const scored: Array<RankedFileMatch & { name: string }> = [];
 
   for (const file of files) {
     if (!file) continue;
     const fileName = file.split(/[/\\]/).pop() || file;
+    const sheets = fileSheetsMap?.get(file) || [];
     let bestScore = 0;
+    let bestMatchedSheets: string[] = [];
 
     for (const branch of branches) {
       const excluded = branch.excludeTerms.some(ex =>
@@ -444,16 +469,44 @@ export function filterAndRankFiles(files: string[], rawQuery: string): string[] 
       if (excluded) continue;
 
       if (branch.includeTerms.length === 0) {
-        bestScore = Math.max(bestScore, 10);
+        if (bestScore < 10) {
+          bestScore = 10;
+          bestMatchedSheets = [];
+        }
         continue;
       }
 
       let allMatched = true;
       let total = 0;
+      const branchSheets = new Set<string>();
+
       for (const term of branch.includeTerms) {
         const nameScore = scoreTermAgainstText(fileName, term, { allowFuzzy: true });
         const pathScore = scoreTermAgainstText(file, term, { allowFuzzy: false }) * 0.5;
-        const bestTerm = Math.max(nameScore, pathScore);
+        let bestTerm = Math.max(nameScore, pathScore);
+
+        for (const sheet of sheets) {
+          const sNameScore = scoreTermAgainstText(sheet.name, term, { allowFuzzy: true });
+          const sLogScore = sheet.logicalName
+            ? scoreTermAgainstText(sheet.logicalName, term, { allowFuzzy: false })
+            : 0;
+          const sPhysScore = sheet.physicalName
+            ? scoreTermAgainstText(sheet.physicalName, term, { allowFuzzy: true })
+            : 0;
+          const rawSheetBest = Math.max(sNameScore, sLogScore, sPhysScore);
+          if (rawSheetBest > 0) {
+            const weighted = rawSheetBest * 0.85;
+            if (weighted > bestTerm) bestTerm = weighted;
+            if (branchSheets.size < 5) {
+              const displayLabel =
+                sLogScore > sNameScore && sheet.logicalName
+                  ? `${sheet.name} (${sheet.logicalName})`
+                  : sheet.name;
+              branchSheets.add(displayLabel);
+            }
+          }
+        }
+
         if (bestTerm <= 0) {
           allMatched = false;
           break;
@@ -462,12 +515,21 @@ export function filterAndRankFiles(files: string[], rawQuery: string): string[] 
       }
 
       if (allMatched) {
-        bestScore = Math.max(bestScore, Math.round(total / branch.includeTerms.length));
+        const branchScore = Math.round(total / branch.includeTerms.length);
+        if (branchScore > bestScore) {
+          bestScore = branchScore;
+          bestMatchedSheets = Array.from(branchSheets);
+        }
       }
     }
 
     if (bestScore > 0) {
-      scored.push({ file, score: bestScore, name: fileName.toLowerCase() });
+      scored.push({
+        file,
+        score: bestScore,
+        matchedSheets: bestMatchedSheets,
+        name: fileName.toLowerCase()
+      });
     }
   }
 
@@ -476,7 +538,18 @@ export function filterAndRankFiles(files: string[], rawQuery: string): string[] 
     return a.name.localeCompare(b.name);
   });
 
-  return scored.map(item => item.file);
+  return scored.map(({ file, score, matchedSheets }) => ({ file, score, matchedSheets }));
+}
+
+/**
+ * Filters and ranks Excel file paths by relevance against a search query.
+ */
+export function filterAndRankFiles(
+  files: string[],
+  rawQuery: string,
+  fileSheetsMap?: Map<string, FileSheetSummary[]>
+): string[] {
+  return filterAndRankFilesWithMatches(files, rawQuery, fileSheetsMap).map(item => item.file);
 }
 
 interface CharSpan {

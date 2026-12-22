@@ -11,6 +11,9 @@ import {
   gridToMarkdownTable,
   convertContentToMarkdown,
 } from '../packages/plugins/editor/src/utils/excel-markdown-helper.ts';
+import {
+  computeVirtualRowWindow,
+} from '../packages/plugins/editor/src/utils/excel-virtual-helper.ts';
 
 describe('Editor Excel Mode & Markdown Conversion', () => {
   it('generates Excel-style column headers', () => {
@@ -139,5 +142,24 @@ describe('Editor Excel Mode & Markdown Conversion', () => {
       ['A01', '100'],
       ['B02', '20'],
     ]);
+  });
+
+  it('computes virtual row window and spacer heights accurately for large Excel grids', () => {
+    const empty = computeVirtualRowWindow(0, 0, 600, 28, 10);
+    expect(empty.startRow).toBe(0);
+    expect(empty.endRow).toBe(0);
+    expect(empty.totalHeight).toBe(0);
+
+    const top = computeVirtualRowWindow(5000, 0, 560, 28, 10);
+    expect(top.startRow).toBe(0);
+    expect(top.endRow).toBe(30);
+    expect(top.topSpacerHeight).toBe(0);
+    expect(top.bottomSpacerHeight).toBe((5000 - 30) * 28);
+
+    const mid = computeVirtualRowWindow(5000, 28000, 560, 28, 10);
+    expect(mid.startRow).toBe(990);
+    expect(mid.endRow).toBe(1030);
+    expect(mid.topSpacerHeight).toBe(990 * 28);
+    expect(mid.bottomSpacerHeight).toBe((5000 - 1030) * 28);
   });
 });

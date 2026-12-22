@@ -27,7 +27,16 @@ const errorMessage = ref('');
 const copyFeedback = ref(false);
 const saveFeedback = ref('');
 
+const previewRowLimit = ref(200);
 const currentTheme = computed(() => props.theme || globalTheme.value || 'dark');
+
+const getPreviewRows = (rows: string[][]) => rows.slice(0, previewRowLimit.value);
+const showMorePreviewRows = () => {
+  previewRowLimit.value += 200;
+};
+const showAllPreviewRows = () => {
+  previewRowLimit.value = Math.max(previewRowLimit.value, activeSheetStats.value.rows + 1);
+};
 
 const visibleSheets = computed<ExcelSheetData[]>(() => {
   if (sheets.value.length === 0) return [];
@@ -50,7 +59,7 @@ const activeSheetStats = computed(() => {
 
 const csvPreviewLines = computed(() => {
   if (!convertedOutput.value) return [];
-  return convertedOutput.value.split('\n');
+  return convertedOutput.value.split('\n').slice(0, previewRowLimit.value);
 });
 
 const runConversion = () => {
@@ -310,7 +319,7 @@ const clearAll = () => {
                 </tr>
               </thead>
               <tbody>
-                <tr v-for="(row, rIdx) in sheet.rows" :key="`row-${sheet.name}-${rIdx}`">
+                <tr v-for="(row, rIdx) in getPreviewRows(sheet.rows)" :key="`row-${sheet.name}-${rIdx}`">
                   <th class="excel-row-header">{{ rIdx + 1 }}</th>
                   <td
                     v-for="(cell, cIdx) in row"
@@ -323,6 +332,11 @@ const clearAll = () => {
                 </tr>
               </tbody>
             </table>
+            <div v-if="sheet.rows.length > previewRowLimit" class="preview-truncation-bar">
+              <span>Showing {{ previewRowLimit }} of {{ sheet.rows.length }} rows (Export still includes all rows)</span>
+              <button class="mini-switch-btn" @click="showMorePreviewRows">+200 rows</button>
+              <button class="mini-switch-btn" @click="showAllPreviewRows">Show all</button>
+            </div>
           </div>
         </div>
       </div>
@@ -373,13 +387,17 @@ const clearAll = () => {
                   </tr>
                 </thead>
                 <tbody>
-                  <tr v-for="(row, rIdx) in sheet.rows.slice(1)" :key="`md-r-${rIdx}`">
+                  <tr v-for="(row, rIdx) in getPreviewRows(sheet.rows).slice(1)" :key="`md-r-${rIdx}`">
                     <td v-for="(cell, cIdx) in row" :key="`md-c-${rIdx}-${cIdx}`">
                       {{ cell }}
                     </td>
                   </tr>
                 </tbody>
               </table>
+              <div v-if="sheet.rows.length > previewRowLimit" class="preview-truncation-bar">
+                <span>Preview capped at {{ previewRowLimit }} of {{ sheet.rows.length }} rows for speed</span>
+                <button class="mini-switch-btn" @click="showMorePreviewRows">+200 rows</button>
+              </div>
             </div>
           </div>
         </div>
@@ -901,6 +919,16 @@ const clearAll = () => {
 
 .theme-light .split-pane {
   background: #ffffff;
+}
+
+.preview-truncation-bar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 12px;
+  font-size: 12px;
+  opacity: 0.85;
+  border-top: 1px solid rgba(128, 128, 128, 0.2);
 }
 
 /* Windows 95 Theme Overrides */

@@ -211,6 +211,24 @@ const showEditorToast = (message: string, type: 'info' | 'success' | 'warn' | 'e
   }, 2500);
 };
 
+const isRefreshingExplorer = ref(false);
+const handleRefreshExplorer = async () => {
+  if (isRefreshingExplorer.value) return;
+  isRefreshingExplorer.value = true;
+  try {
+    await Promise.all([
+      Promise.resolve(refreshTree()),
+      new Promise((resolve) => setTimeout(resolve, 450))
+    ]);
+    showEditorToast(
+      projectRoot.value ? 'Refreshed Explorer' : 'No project folder open to refresh',
+      projectRoot.value ? 'success' : 'info'
+    );
+  } finally {
+    isRefreshingExplorer.value = false;
+  }
+};
+
 const highlightLineBriefly = (editor: any, lineNumber: number) => {
   try {
     const model = editor?.getModel();
@@ -1647,14 +1665,16 @@ const handleConvertToMarkdown = (pane: 'left' | 'right') => {
     const snap = tab.preMarkdownSnapshot;
     tab.content = snap.content;
     tab.language = snap.language;
-    tab.isExcelMode = snap.isExcelMode;
+    tab.isExcelMode = false;
     tab.isModified = snap.isModified;
     tab.preMarkdownSnapshot = undefined;
+    editingExcelCell.value[pane] = null;
+    clearExcelSelections(pane);
 
-    if (tab.isExcelMode) {
-      nextTick(() => excelViewRefs[pane]?.focus());
-    }
-    showEditorToast('Reverted from Markdown to original', 'info');
+    nextTick(() => {
+      editors[pane]?.layout();
+    });
+    showEditorToast('Returned to base text view', 'info');
     return;
   }
 
@@ -2046,7 +2066,7 @@ const handleKeyDown = (e: KeyboardEvent) => {
   if (e.key === 'F5' && !e.ctrlKey && !e.altKey && !e.metaKey && !e.shiftKey) {
     e.preventDefault();
     e.stopPropagation();
-    refreshTree();
+    void handleRefreshExplorer();
     return;
   }
 
@@ -2819,7 +2839,7 @@ const handleContainerDrop = async (e: DragEvent) => {
           <span class="explorer-title">EXPLORER</span>
           <div class="explorer-actions">
             <button class="explorer-icon-btn" @click="openProject" title="Open Folder" v-html="Icons.Folder"></button>
-            <button class="explorer-icon-btn" @click="refreshTree" title="Refresh" v-html="Icons.Refresh"></button>
+            <button class="explorer-icon-btn" :class="{ 'is-refreshing': isRefreshingExplorer }" @click="handleRefreshExplorer" title="Refresh (F5)" v-html="Icons.Refresh"></button>
             <button class="explorer-icon-btn danger-hover" @click="closeProject" title="Close Project" v-html="Icons.Close"></button>
           </div>
         </div>
@@ -3746,7 +3766,7 @@ const handleContainerDrop = async (e: DragEvent) => {
 .file-name { font-size: 0.85rem; font-weight: 700; color: var(--text-color); }
 .file-path { font-size: 0.65rem; opacity: 0.4; }
 .palette-icon { opacity: 0.5; display: flex; }
-.search-sidebar-body { flex: 1; display: flex; flex-direction: column; overflow: hidden; padding: 8px; gap: 6px; }
+.search-sidebar-body { flex: 1; min-height: 0; display: flex; flex-direction: column; overflow: hidden; padding: 8px; gap: 6px; }
 .search-input-container { display: flex; gap: 4px; align-items: center; }
 .search-content-input { flex: 1; min-width: 0; background: var(--input-bg); border: 1px solid rgba(128,128,128,0.25); border-radius: 4px; color: var(--text-color); padding: 4px 8px; font-size: 0.75rem; outline: none; }
 .search-content-input:focus { border-color: var(--accent-color); }
@@ -3761,22 +3781,24 @@ const handleContainerDrop = async (e: DragEvent) => {
 .search-summary-bar { display: flex; align-items: center; justify-content: space-between; font-size: 0.68rem; opacity: 0.7; padding: 2px 4px; border-bottom: 1px solid rgba(128,128,128,0.15); }
 .search-truncated-badge { background: rgba(245,158,11,0.2); color: #f59e0b; padding: 1px 6px; border-radius: 999px; font-weight: 800; font-size: 0.65rem; }
 .search-error-banner { font-size: 0.72rem; color: #f43f5e; background: rgba(244,63,94,0.12); border: 1px solid rgba(244,63,94,0.3); border-radius: 6px; padding: 6px 8px; }
-.search-results-list { flex: 1; overflow-y: auto; display: flex; flex-direction: column; gap: 4px; }
+.search-results-list { flex: 1; min-height: 0; overflow-y: auto; display: flex; flex-direction: column; gap: 6px; padding-bottom: 12px; }
 .no-results { text-align: center; opacity: 0.5; font-size: 0.74rem; margin-top: 20px; padding: 0 8px; }
-.search-file-group { display: flex; flex-direction: column; border-radius: 6px; background: rgba(128,128,128,0.05); border: 1px solid rgba(128,128,128,0.12); overflow: hidden; }
-.search-file-header { display: flex; align-items: center; gap: 5px; padding: 5px 7px; cursor: pointer; user-select: none; font-size: 0.72rem; background: rgba(128,128,128,0.08); }
+.search-file-group { flex-shrink: 0; display: flex; flex-direction: column; border-radius: 6px; background: rgba(128,128,128,0.05); border: 1px solid rgba(128,128,128,0.12); }
+.search-file-header { flex-shrink: 0; display: flex; align-items: center; gap: 5px; padding: 5px 7px; cursor: pointer; user-select: none; font-size: 0.72rem; background: rgba(128,128,128,0.08); border-radius: 5px 5px 0 0; }
 .search-file-header:hover { background: rgba(128,128,128,0.15); }
 .search-chevron { font-family: monospace; font-size: 0.68rem; opacity: 0.6; width: 10px; text-align: center; flex-shrink: 0; }
 .search-file-name { font-weight: 700; color: var(--text-color); white-space: nowrap; }
 .search-file-dir { font-size: 0.66rem; opacity: 0.5; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; flex: 1; min-width: 0; }
 .search-file-count { font-size: 0.64rem; font-weight: 800; background: rgba(99,102,241,0.18); color: var(--accent-color); padding: 1px 6px; border-radius: 999px; flex-shrink: 0; margin-left: auto; }
-.search-file-matches { display: flex; flex-direction: column; }
-.search-result-line { display: flex; align-items: baseline; gap: 8px; padding: 4px 8px 4px 18px; cursor: pointer; font-family: 'Fira Code', Consolas, monospace; font-size: 0.71rem; transition: background 0.12s; }
+.search-file-matches { flex-shrink: 0; display: flex; flex-direction: column; padding: 2px 0; }
+.search-result-line { flex-shrink: 0; display: flex; align-items: baseline; gap: 8px; padding: 4px 8px 4px 18px; cursor: pointer; font-family: 'Fira Code', Consolas, monospace; font-size: 0.71rem; line-height: 1.4; transition: background 0.12s; }
 .search-result-line:hover { background: rgba(99,102,241,0.14); }
 .line-number { color: var(--accent-color); font-weight: 800; flex-shrink: 0; min-width: 24px; text-align: right; font-size: 0.68rem; opacity: 0.85; }
 .content-preview { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; opacity: 0.85; }
 :deep(.search-match-hl) { background: rgba(250, 204, 21, 0.35); color: inherit; border-radius: 2px; padding: 0 1px; font-weight: 700; }
 
+.explorer-icon-btn.is-refreshing { color: var(--accent-color); opacity: 1; }
+.explorer-icon-btn.is-refreshing :deep(svg) { animation: spin 0.6s linear infinite; }
 .spinner-small { width: 12px; height: 12px; border: 2px solid rgba(255,255,255,0.3); border-top-color: white; border-radius: 50%; animation: spin 0.6s linear infinite; }
 @keyframes spin { to { transform: rotate(360deg); } }
 

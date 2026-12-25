@@ -1,17 +1,17 @@
-# Graph Report - vinx_universal  (2026-12-22)
+# Graph Report - vinx_universal  (2026-12-25)
 
 ## Corpus Check
-- 167 files · ~139,424 words
+- 169 files · ~142,034 words
 - Verdict: corpus is large enough that graph structure adds value.
 - Unclassified: 6 file(s) not represented in the graph (top: (none) 2, .xml 2, .icns 1)
 
 ## Summary
-- 2445 nodes · 3585 edges · 135 communities (124 shown, 11 thin omitted)
-- Extraction: 98% EXTRACTED · 2% INFERRED · 0% AMBIGUOUS · INFERRED: 87 edges (avg confidence: 0.89)
+- 2501 nodes · 3620 edges · 131 communities (122 shown, 9 thin omitted)
+- Extraction: 97% EXTRACTED · 3% INFERRED · 0% AMBIGUOUS · INFERRED: 101 edges (avg confidence: 0.89)
 - Token cost: 0 input · 0 output
 
 ## Graph Freshness
-- Built from commit: `cfb48a1e`
+- Built from commit: `72c5c53f`
 - Run `git rev-parse HEAD` and compare to check if the graph is stale.
 - Run `graphify update .` after code changes (no API cost).
 
@@ -68,7 +68,7 @@
 - Code Review & Quality Skill
 - compilerOptions
 - convert-file/package.json
-- convert-file-helper.ts
+- useClipboard
 - excel-markdown-helper.ts
 - git/package.json
 - Security Auditor Agent
@@ -103,7 +103,7 @@
 - 詳細設計書：マスタ管理―共通_システムコントロール取得処理
 - SettingsTab.vue
 - plugin-manager.ts
-- large-paste-helper.ts
+- handleJumpFunctionOrUsages
 - compilerOptions
 - Process
 - JavaScript / TypeScript
@@ -115,13 +115,11 @@
 - REST API Design Standards
 - Git Workflow
 - Checklist
-- useEditorTabs
+- monaco-languages-helper.ts
 - /spec — Specification-Driven Development
 - Testing Standards
 - db.rs
 - run
-- matchShortcut
-- components/FunctionUsagesModal.vue
 - cleanAndFormatSql
 - database.md
 - Error Handling
@@ -143,42 +141,40 @@
 - getExcelGrid
 - getSheetsForFile
 - consumePendingEditorDrops
-- handleCopyFeedback
-- listSystemControls
 - vinx_universal
 
 ## God Nodes (most connected - your core abstractions)
 1. `useSettings()` - 26 edges
 2. `useTranslateManager()` - 24 edges
 3. `SQL Helper Improvements` - 24 edges
-4. `useGit()` - 21 edges
-5. `showEditorToast()` - 19 edges
+4. `showEditorToast()` - 20 edges
+5. `useGit()` - 20 edges
 6. `getTabByPane()` - 18 edges
 7. `parseDelimitedGrid()` - 17 edges
-8. `Icons` - 17 edges
+8. `handleKeyDown()` - 16 edges
 9. `compilerOptions` - 16 edges
-10. `useFileSystem()` - 16 edges
+10. `Icons` - 16 edges
 
 ## Surprising Connections (you probably didn't know these)
-- `Java Method Navigation (Ctrl + Click Go to Definition)` --references--> `setupCtrlClick()`  [INFERRED]
-  task/todo.md → packages/plugins/editor/src/EditorTab.vue
 - `Full Keyboard Navigation & Cursor Non-Blocking Lessons` --references--> `handleNavIntoFunction()`  [INFERRED]
   task/lesson.md → packages/plugins/editor/src/EditorTab.vue
+- `Java Method Navigation (Ctrl + Click Go to Definition)` --references--> `setupCtrlClick()`  [INFERRED]
+  task/todo.md → packages/plugins/editor/src/EditorTab.vue
 - `Fix Navigation Freeze on Ctrl + Right / Left / Up / Down (Sep 29, 2026)` --references--> `handleNavIntoFunction()`  [INFERRED]
   task/todo.md → packages/plugins/editor/src/EditorTab.vue
-- `TDD: Japanese East-Asian Character Alignment, Unscoped Monaco CSS & Drag-and-Drop Auto-Format` --references--> `getStringVisualWidth()`  [INFERRED]
-  task/todo.md → packages/plugins/editor/src/utils/csv-helper.ts
-- `1. Workspace Architecture` --references--> `useFileSystem()`  [INFERRED]
-  AGENTS.md → packages/sdk/src/composables/useFileSystem.ts
+- `CSV Editor Formatting & Rainbow Highlighting (Sep 18, 2026)` --references--> `getFileLanguage()`  [INFERRED]
+  task/todo.md → packages/plugins/editor/src/composables/useEditorTabs.ts
+- `Fix Function Usages Modal (>2 usages), Next/Prev Tab Shortcuts, and Restore Settings (Sep 29, 2026)` --references--> `matchShortcut()`  [INFERRED]
+  task/todo.md → packages/sdk/src/utils/keyboard.ts
 
 ## Import Cycles
 - None detected.
 
-## Communities (135 total, 11 thin omitted)
+## Communities (131 total, 9 thin omitted)
 
 ### Community 0 - "EditorTab.vue"
-Cohesion: 0.02
-Nodes (74): activeEditorTheme, activeSidebar, allCurrentFileFunctions, allCurrentUsages, collapsedSearchFiles, { copyToClipboard, readFromClipboard }, currentActiveTabPath, currentBranchName (+66 more)
+Cohesion: 0.01
+Nodes (75): activeEditorTheme, activeSidebar, allCurrentFileFunctions, allCurrentUsages, collapsedSearchFiles, { copyToClipboard, readFromClipboard }, currentActiveTabPath, currentBranchName (+67 more)
 
 ### Community 1 - "BatchTab.vue"
 Cohesion: 0.05
@@ -210,7 +206,7 @@ Nodes (37): buildTranslationLookup(), BuildTranslationLookupParams, BuildTransla
 
 ### Community 8 - "TranslateTab.vue"
 Cohesion: 0.05
-Nodes (24): advancedTranslateConfigSignature, copyPos, { copyToClipboard }, dictionaryFilteredCount, dictionarySearchInput, editBuffer, editingIdx, highlightedInput (+16 more)
+Nodes (28): advancedTranslateConfigSignature, copyPos, { copyToClipboard }, dictionaryFilteredCount, dictionarySearchInput, editBuffer, editingIdx, handleCopyFeedback() (+20 more)
 
 ### Community 9 - "lib.rs"
 Cohesion: 0.08
@@ -229,12 +225,12 @@ Cohesion: 0.06
 Nodes (32): API Documentation — OpenAPI / Swagger, Architecture Diagrams (docs/architecture/), BullMQ — Default (Redis-backed), Cache Helper, ⚡ Cache — Redis + ioredis, Code Documentation, 🗄️ Database — PostgreSQL + Prisma, Decision Table (+24 more)
 
 ### Community 13 - "store.ts"
-Cohesion: 0.09
-Nodes (25): GitCommit, activeTab, cursorHistory, cursorHistoryIndex, gitBranches, gitStatus, GlobalDropQueue, lastSelectedPath (+17 more)
+Cohesion: 0.10
+Nodes (25): GitCommit, activeTab, cursorHistory, cursorHistoryIndex, gitStatus, GlobalDropQueue, lastSelectedPath, pendingEditorDropPaths (+17 more)
 
 ### Community 14 - "useSettings"
-Cohesion: 0.08
-Nodes (22): 1. Workspace Architecture, 2. Graphify Knowledge-Graph Workflow, 3. Build, Test, and Development Commands, 4. Coding & Communication Conventions, Agent Usage Rules, CLI Invocation on Windows, Repository Agent Instructions (`vinx_universal`), Standard Graphify Commands (+14 more)
+Cohesion: 0.16
+Nodes (13): useSettings(), addPathToGroup(), addTranslateGroup(), handleShortcutKey(), pickAdvancedPath(), pickDictionary(), pickLengthExcel(), removeAdvancedPath() (+5 more)
 
 ### Community 15 - "Deployment Workflow"
 Cohesion: 0.06
@@ -249,8 +245,8 @@ Cohesion: 0.07
 Nodes (29): GITHUB_TOKEN, TAURI_SIGNING_PRIVATE_KEY, TAURI_SIGNING_PRIVATE_KEY_PASSWORD, jobs, publish-tauri, platform, name, on (+21 more)
 
 ### Community 18 - "App.vue"
-Cohesion: 0.10
-Nodes (23): {
+Cohesion: 0.08
+Nodes (24): {
   currentTab,
   allTabs,
   currentTheme,
@@ -260,15 +256,15 @@ Nodes (23): {
   loadSettings,
   saveSettings,
   checkForUpdates
-}, filteredTabs, handleDroppedPaths(), handleGlobalDrop(), isDraggingExternalFile, { loadPlugins, plugins }, settingsRef, showTabsPalette (+15 more)
+}, filteredTabs, handleDroppedPaths(), handleGlobalDrop(), handleGlobalKeyDown(), isDraggingExternalFile, { loadPlugins, plugins }, settingsRef (+16 more)
 
 ### Community 19 - "SQLHelperTab.vue"
 Cohesion: 0.09
 Nodes (23): formatSqlInEditor(), activeSubTab, clearSqlEditor(), consumeDroppedSqlLog(), copyAllFeedback, copyFeedback, handleFormatSqlEditor(), handleSqlDropEvent() (+15 more)
 
 ### Community 20 - "showEditorToast"
-Cohesion: 0.18
-Nodes (28): addExcelCol(), addExcelRow(), applyPastedExcelText(), clearExcelSelections(), clearSelectedExcelRangeCells(), commitExcelCellEdit(), convertTabEncoding(), copyExcelAsTsv() (+20 more)
+Cohesion: 0.17
+Nodes (30): addExcelCol(), addExcelRow(), applyPastedExcelText(), clearExcelSelections(), clearSelectedExcelRangeCells(), commitExcelCellEdit(), convertTabEncoding(), copyExcelAsTsv() (+22 more)
 
 ### Community 21 - "search-utils.ts"
 Cohesion: 0.16
@@ -291,16 +287,16 @@ Cohesion: 0.08
 Nodes (25): Alert Naming Convention, 🚨 Alerting Rules, Dashboard Naming, 🔍 Distributed Tracing (OpenTelemetry), Express Middleware for Metrics, 📈 Grafana Dashboard Design, Labels (Dimensions), Log Format — Structured JSON (always!) (+17 more)
 
 ### Community 26 - "ref_vue"
-Cohesion: 0.09
-Nodes (15): *.vue, ashPixels, burnProgress, createSmoke(), currentBodyWidth, isFlicking, isSmoking, isWindowFocused (+7 more)
+Cohesion: 0.11
+Nodes (13): ashPixels, burnProgress, createSmoke(), currentBodyWidth, isFlicking, isSmoking, isWindowFocused, props (+5 more)
 
 ### Community 27 - "ConvertFileTab.vue"
-Cohesion: 0.08
-Nodes (19): buildDefaultOutputPath(), activeSheetStats, convertedOutput, copyFeedback, csvPreviewLines, currentTheme, errorMessage, isLoading (+11 more)
+Cohesion: 0.07
+Nodes (34): base64ToUint8Array(), buildDefaultOutputPath(), ConvertOutputFormat, convertRowsToCsv(), convertRowsToMarkdown(), convertSheetsToOutput(), escapeMarkdownCell(), ExcelSheetData (+26 more)
 
 ### Community 28 - "sdk/src/index.ts"
-Cohesion: 0.12
-Nodes (13): plugin, plugin, plugin, plugin, Tab, plugin, plugin, plugin (+5 more)
+Cohesion: 0.14
+Nodes (10): plugin, plugin, plugin, plugin, plugin, plugin, plugin, plugin (+2 more)
 
 ### Community 29 - "UI/UX Designer Agent"
 Cohesion: 0.08
@@ -311,8 +307,8 @@ Cohesion: 0.08
 Nodes (23): app, security, windows, build, beforeBuildCommand, beforeDevCommand, devUrl, frontendDist (+15 more)
 
 ### Community 31 - "handleKeyDown"
-Cohesion: 0.13
-Nodes (24): confirmUsage(), formatRemoveTabs(), handleEditorMount(), handleEditorMouseUp(), handleFormat(), handleGlobalSearchClick(), handleKeyDown(), handleMoveToTranslate() (+16 more)
+Cohesion: 0.12
+Nodes (25): closeUsagesPalette(), confirmUsage(), formatRemoveTabs(), handleEditorMount(), handleEditorMouseUp(), handleFormat(), handleGlobalSearchClick(), handleKeyDown() (+17 more)
 
 ### Community 32 - "Copywriter & SEO Agent"
 Cohesion: 0.09
@@ -323,8 +319,8 @@ Cohesion: 0.09
 Nodes (22): 1. Happy Path First, 2. Risk-First, 3. Contract-First, Commit Strategy, Feature Flags for Incomplete Work, Horizontal Slices (Anti-pattern), Incremental Implementation Skill, Keep It Building (+14 more)
 
 ### Community 34 - "function-navigation.ts"
-Cohesion: 0.15
-Nodes (21): handleJumpFunctionOrUsages(), openFunctionPalette(), escapeRegex(), extractFunctionsFromContent(), findFunctionDefinition(), findFunctionEndLine(), findFunctionUsages(), FunctionCallSite (+13 more)
+Cohesion: 0.19
+Nodes (13): openFunctionPalette(), escapeRegex(), extractFunctionsFromContent(), findFunctionCallsOnLine(), findFunctionDefinition(), FunctionCallSite, FunctionSymbolItem, getMouseNavigationAction() (+5 more)
 
 ### Community 35 - "Backend Developer Agent"
 Cohesion: 0.09
@@ -394,13 +390,13 @@ Nodes (18): compilerOptions, allowImportingTsExtensions, isolatedModules, jsx, l
 Cohesion: 0.13
 Nodes (18): dependencies, @vinx/sdk@*, xlsx@^0.18.5, devDependencies, vite@^6.0.3, @vitejs/plugin-vue@^5.2.1, vue@^3.5.13, @vinx/sdk (+10 more)
 
-### Community 52 - "convert-file-helper.ts"
-Cohesion: 0.20
-Nodes (15): base64ToUint8Array(), ConvertOutputFormat, convertRowsToCsv(), convertRowsToMarkdown(), convertSheetsToOutput(), escapeMarkdownCell(), ExcelSheetData, getExcelColumnLabel() (+7 more)
+### Community 52 - "useClipboard"
+Cohesion: 0.17
+Nodes (9): 1. Workspace Architecture, 2. Graphify Knowledge-Graph Workflow, 3. Build, Test, and Development Commands, 4. Coding & Communication Conventions, Agent Usage Rules, CLI Invocation on Windows, Repository Agent Instructions (`vinx_universal`), Standard Graphify Commands (+1 more)
 
 ### Community 53 - "excel-markdown-helper.ts"
-Cohesion: 0.18
-Nodes (16): detectDelimiter(), CODE_LANGUAGES, convertContentToMarkdown(), deleteGridColumns(), deleteGridRows(), extractCellRangeAsTsv(), extractColumnsAsTsv(), formatMarkdownCell() (+8 more)
+Cohesion: 0.17
+Nodes (17): getFocusedExcelCellAddress(), detectDelimiter(), CODE_LANGUAGES, convertContentToMarkdown(), deleteGridColumns(), deleteGridRows(), extractCellRangeAsTsv(), extractColumnsAsTsv() (+9 more)
 
 ### Community 54 - "git/package.json"
 Cohesion: 0.13
@@ -415,8 +411,8 @@ Cohesion: 0.11
 Nodes (17): 1. Requirements Analysis, 2. High-Level Design, 3. Data Model Design, 4. API Contract, Architecture Decision Record (ADR), Collaboration, Common Patterns, Decision Framework (+9 more)
 
 ### Community 57 - "useAppShell.ts"
-Cohesion: 0.16
-Nodes (15): { globalLoading }, isRecording, Settings, settings, shortcutInputRef, advancedTranslateGroups, chillSettings, editorSettings (+7 more)
+Cohesion: 0.13
+Nodes (16): { globalLoading }, Extraction, isRecording, Settings, settings, shortcutInputRef, advancedTranslateGroups, chillSettings (+8 more)
 
 ### Community 58 - "sheet-parser.ts"
 Cohesion: 0.18
@@ -435,8 +431,8 @@ Cohesion: 0.15
 Nodes (16): dependencies, @vinx/sdk@*, devDependencies, vite@^6.0.3, @vitejs/plugin-vue@^5.2.1, vue@^3.5.13, @vinx/sdk, vite (+8 more)
 
 ### Community 62 - "ref_tauri_apps_api"
-Cohesion: 0.13
-Nodes (12): commits, filter, filteredBranches, filteredCommits, isLoading, localBranches, props, remoteBranches (+4 more)
+Cohesion: 0.10
+Nodes (15): *.vue, commits, filter, filteredBranches, filteredCommits, isLoading, localBranches, props (+7 more)
 
 ### Community 63 - "sql-helper/package.json"
 Cohesion: 0.15
@@ -447,12 +443,12 @@ Cohesion: 0.12
 Nodes (15): Bug Report Template, Collaboration, Coverage Rules, E2E Test (Playwright), Integration Test, Philosophy, QA Engineer Agent, Red Flags (+7 more)
 
 ### Community 65 - "vitest"
-Cohesion: 0.15
-Nodes (15): devDependencies, typescript@~5.6.2, vitest@^4.1.6, @vitest/ui@^4.1.6, typescript, name, private, scripts (+7 more)
+Cohesion: 0.08
+Nodes (28): devDependencies, typescript@~5.6.2, vitest@^4.1.6, @vitest/ui@^4.1.6, typescript, name, private, scripts (+20 more)
 
 ### Community 66 - "components/Cigarette.vue"
-Cohesion: 0.13
-Nodes (10): ashPixels, burnProgress, createSmoke(), currentBodyWidth, isFlicking, isSmoking, isWindowFocused, props (+2 more)
+Cohesion: 0.12
+Nodes (11): ashPixels, burnProgress, createSmoke(), currentBodyWidth, isFlicking, isSmoking, isWindowFocused, props (+3 more)
 
 ### Community 67 - "useSQLHelper"
 Cohesion: 0.21
@@ -495,8 +491,8 @@ Cohesion: 0.24
 Nodes (6): get_connection(), get_system_control(), list_system_controls(), set_system_control(), SYSTEM_CONTROL_CACHE, SystemControl
 
 ### Community 77 - "sql-log-helper.ts"
-Cohesion: 0.27
-Nodes (11): bindSqlParams(), extractSqlFromLog(), ExtractSqlOptions, findQuotedEnd(), joinExtractedSqls(), parseSearchIds(), scanSql(), SqlScanOptions (+3 more)
+Cohesion: 0.32
+Nodes (10): bindSqlParams(), extractSqlFromLog(), ExtractSqlOptions, findQuotedEnd(), joinExtractedSqls(), parseSearchIds(), scanSql(), SqlScanOptions (+2 more)
 
 ### Community 78 - "Testing Patterns Reference"
 Cohesion: 0.15
@@ -507,8 +503,8 @@ Cohesion: 0.15
 Nodes (12): 1. Verify Clean State, 2. Run Tests, 3. Build, 4. Deploy by Environment, 5. Health Check, 6. Tail Logs (first 30 seconds), Deploy Skill, Prerequisites (+4 more)
 
 ### Community 80 - "src/FunctionUsagesModal.vue"
-Cohesion: 0.23
-Nodes (11): emit, handleItemClick(), handleKeyDown(), listContainerRef, modalContainerRef, props, closeUsagesPalette(), handleUsagesPaletteKeyDown() (+3 more)
+Cohesion: 0.16
+Nodes (16): emit, handleItemClick(), handleKeyDown(), listContainerRef, modalContainerRef, props, emit, handleItemClick() (+8 more)
 
 ### Community 81 - "/plan — Planning & Task Breakdown"
 Cohesion: 0.17
@@ -557,9 +553,9 @@ Nodes (6): {
 Cohesion: 0.18
 Nodes (9): activePluginId, plugins, RegisteredPlugin, usePluginManager(), loadPlugins(), registerPlugin(), theme, Theme (+1 more)
 
-### Community 87 - "large-paste-helper.ts"
-Cohesion: 0.20
-Nodes (10): handleMonacoPasteCapture(), runLargePasteWithModal(), ChunkedPasteParams, ChunkedPasteResult, formatPasteSize(), LARGE_PASTE_THRESHOLD, PASTE_CHUNK_SIZE, PasteProgressInfo (+2 more)
+### Community 87 - "handleJumpFunctionOrUsages"
+Cohesion: 0.31
+Nodes (9): handleJumpFunctionOrUsages(), findFunctionEndLine(), findFunctionUsages(), getCurrentFunctionAtCursor(), testLineForFunctionDefinition(), Function Navigation & Global Keydown Lessons, Fix Freeze / Hang on Ctrl + Up at Function Declaration Line (Sep 29, 2026), Fix Freeze on Ctrl+Right/Left/Up/Down Navigation Across Editor and Compare (Sep 29, 2026) (+1 more)
 
 ### Community 88 - "compilerOptions"
 Cohesion: 0.17
@@ -605,9 +601,9 @@ Nodes (9): Branch Naming, Branch Strategy (Git Flow), Commit Best Practices, Com
 Cohesion: 0.20
 Nodes (9): Checklist, Commands, 🔴 Critical (Check First), 🟡 High Priority, ℹ️ Low / Informational, 🟢 Medium Priority, Output Format, Purpose (+1 more)
 
-### Community 99 - "useEditorTabs"
-Cohesion: 0.27
-Nodes (7): useEditorTabs(), addTab(), getFileLanguage(), openFileByPath(), removeTab(), CSV Editor Formatting & Rainbow Highlighting (Sep 18, 2026), Java Method Navigation (Ctrl + Click Go to Definition)
+### Community 99 - "monaco-languages-helper.ts"
+Cohesion: 0.10
+Nodes (18): Tab, useEditorTabs(), addTab(), getFileLanguage(), openFileByPath(), removeTab(), buildEditorThemeRules(), CustomEditorColorSettings (+10 more)
 
 ### Community 100 - "/spec — Specification-Driven Development"
 Cohesion: 0.22
@@ -620,14 +616,6 @@ Nodes (8): Integration Test Example, Naming Conventions, Requirements, Test Comm
 ### Community 103 - "run"
 Cohesion: 0.25
 Nodes (7): collect_cli_file_paths(), instance_port_file(), run(), start_drop_ipc_server(), StartupDropFiles, take_startup_files(), try_forward_to_running_instance()
-
-### Community 104 - "matchShortcut"
-Cohesion: 0.25
-Nodes (6): handleGlobalKeyDown(), useAppShell(), applyTheme(), loadSettings(), matchShortcut(), Fix Function Usages Modal (>2 usages), Next/Prev Tab Shortcuts, and Restore Settings (Sep 29, 2026)
-
-### Community 105 - "components/FunctionUsagesModal.vue"
-Cohesion: 0.28
-Nodes (7): emit, handleItemClick(), handleKeyDown(), listContainerRef, modalContainerRef, props, FunctionUsageItem
 
 ### Community 106 - "cleanAndFormatSql"
 Cohesion: 0.31
@@ -662,8 +650,8 @@ Cohesion: 0.29
 Nodes (7): computeLineCount(), escapeHtml(), highlightSqlForEditor(), SqlEditorFormatInput, SqlEditorFormatResult, highlightedSqlEditorHtml, sqlEditorLineCount
 
 ### Community 115 - "lesson.md"
-Cohesion: 0.25
-Nodes (7): detectScriptLanguage(), Compare Tab Navigation & Shared Architecture Lessons, Modal Scrolling & Shortcut Normalization Lessons, Non-Blocking Keyboard Handlers & Fast Localized AST Navigation Lessons, SQL Helper Logic Fix Lessons, SQL-Helper Sub-Tab Freeze Prevention & Vue 3 Monaco Reactivity Lessons, Usages Modal Freeze / Stun Root Cause & Permanent Solution (Usages Palette)
+Cohesion: 0.22
+Nodes (8): detectScriptLanguage(), Compare Tab Navigation & Shared Architecture Lessons, Full Keyboard Navigation & Cursor Non-Blocking Lessons, Modal Scrolling & Shortcut Normalization Lessons, Non-Blocking Keyboard Handlers & Fast Localized AST Navigation Lessons, SQL Helper Logic Fix Lessons, SQL-Helper Sub-Tab Freeze Prevention & Vue 3 Monaco Reactivity Lessons, Usages Modal Freeze / Stun Root Cause & Permanent Solution (Usages Palette)
 
 ### Community 117 - "excel-virtual-helper.ts"
 Cohesion: 0.29
@@ -694,8 +682,8 @@ Cohesion: 0.67
 Nodes (4): createWorkspace(), deleteWorkspace(), loadWorkspace(), saveCurrentWorkspace()
 
 ### Community 125 - "closeExcelContextMenu"
-Cohesion: 0.50
-Nodes (4): closeExcelContextMenu(), onExcelCellMouseDown(), onExcelColMouseDown(), selectExcelColumn()
+Cohesion: 0.40
+Nodes (5): closeExcelContextMenu(), isEditingExcelCell(), onExcelCellMouseDown(), onExcelColMouseDown(), selectExcelColumn()
 
 ### Community 126 - "getExcelGrid"
 Cohesion: 0.50
@@ -707,23 +695,23 @@ Nodes (3): aggregatedSheets, allAvailableSheets, getSheetsForFile()
 
 ## Knowledge Gaps
 - **4 isolated node(s):** `vinx_universal`, `RFC-4180`, `RFC-4180`, `RFC-4180`
-  These have ≤1 connection - possible missing edges or undocumented components. (Counts symbols only; 1413 node(s) total have ≤1 connection when file, concept and rationale nodes are included.)
-- **11 thin communities (<3 nodes) omitted from report** — run `graphify query` to explore isolated nodes.
+  These have ≤1 connection - possible missing edges or undocumented components. (Counts symbols only; 1466 node(s) total have ≤1 connection when file, concept and rationale nodes are included.)
+- **9 thin communities (<3 nodes) omitted from report** — run `graphify query` to explore isolated nodes.
 
 ## Suggested Questions
 _Questions this graph is uniquely positioned to answer:_
 
-- **Why does `Icons` connect `SettingsTab.vue` to `EditorTab.vue`, `BatchTab.vue`, `CompareTab.vue`, `GitTab.vue`, `ImageCompare.vue`, `RevertTKTab.vue`, `DictionaryTable.vue`, `TranslateTab.vue`, `TranslationPane.vue`, `TabContextMenu.vue`, `App.vue`, `SQLHelperTab.vue`, `ExplorerNode.vue`, `ConvertFileTab.vue`, `ref_tauri_apps_api`?**
-  _High betweenness centrality (0.019) - this node is a cross-community bridge._
+- **Why does `useSettings()` connect `useSettings` to `EditorTab.vue`, `TranslateTab.vue`, `App.vue`, `useClipboard`, `SettingsTab.vue`, `useAppShell.ts`?**
+  _High betweenness centrality (0.015) - this node is a cross-community bridge._
+- **Are the 2 inferred relationships involving `useSettings()` (e.g. with `1. Workspace Architecture` and `EditorTab.vue`) actually correct?**
+  _`useSettings()` has 2 INFERRED edges - model-reasoned connections that need verification._
 - **What connects `vinx_universal`, `RFC-4180`, `RFC-4180` to the rest of the system?**
   _4 weakly-connected nodes found - possible documentation gaps or missing edges._
 - **Should `EditorTab.vue` be split into smaller, more focused modules?**
-  _Cohesion score 0.020828950136755734 - nodes in this community are weakly interconnected._
-- **Why does `useFileSystem()` connect `useFileSystem` to `EditorTab.vue`, `CompareTab.vue`, `useEditorTabs`, `useTranslateManager.ts`, `useSettings`, `useTranslateManager`, `ConvertFileTab.vue`, `sdk/src/index.ts`, `ref_tauri_apps_api`?**
-  _High betweenness centrality (0.015) - this node is a cross-community bridge._
+  _Cohesion score 0.014923747276688453 - nodes in this community are weakly interconnected._
+- **Why does `Icons` connect `SettingsTab.vue` to `BatchTab.vue`, `CompareTab.vue`, `GitTab.vue`, `ImageCompare.vue`, `RevertTKTab.vue`, `DictionaryTable.vue`, `TranslateTab.vue`, `TranslationPane.vue`, `TabContextMenu.vue`, `App.vue`, `SQLHelperTab.vue`, `ExplorerNode.vue`, `ConvertFileTab.vue`, `ref_tauri_apps_api`?**
+  _High betweenness centrality (0.011) - this node is a cross-community bridge._
 - **Should `BatchTab.vue` be split into smaller, more focused modules?**
   _Cohesion score 0.0544464609800363 - nodes in this community are weakly interconnected._
-- **Why does `SQL Helper Improvements` connect `SQL Helper Improvements` to `function-navigation.ts`, `useEditorTabs`, `matchShortcut`, `csv-helper.ts`, `src/FunctionUsagesModal.vue`, `handleKeyDown`?**
-  _High betweenness centrality (0.014) - this node is a cross-community bridge._
-- **Should `CompareTab.vue` be split into smaller, more focused modules?**
-  _Cohesion score 0.061224489795918366 - nodes in this community are weakly interconnected._
+- **Why does `useFileSystem()` connect `useFileSystem` to `CompareTab.vue`, `useTranslateManager.ts`, `useClipboard`, `useTranslateManager`, `ConvertFileTab.vue`, `ref_tauri_apps_api`?**
+  _High betweenness centrality (0.009) - this node is a cross-community bridge._

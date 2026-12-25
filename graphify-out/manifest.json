@@ -282,9 +282,9 @@
     "semantic_hash": ""
   },
   "packages/plugins/editor/src/EditorTab.vue": {
-    "mtime": 1797935664.0539014,
-    "seen": 1797935779.1237812,
-    "ast_hash": "72105397363a3218906df58b36d5e882",
+    "mtime": 1798180951.9311874,
+    "seen": 1798181013.7457027,
+    "ast_hash": "11fc9eb4635aed1b5c049783b800c6fa",
     "semantic_hash": ""
   },
   "packages/plugins/editor/src/components/ExplorerContextMenu.vue": {
@@ -324,9 +324,9 @@
     "semantic_hash": ""
   },
   "packages/plugins/editor/src/composables/useEditorTabs.ts": {
-    "mtime": 1797935293.7859786,
-    "seen": 1797935779.1237972,
-    "ast_hash": "b6d473371cdd3bac0637e705ea2647f9",
+    "mtime": 1798180938.744435,
+    "seen": 1798181013.7457254,
+    "ast_hash": "208c47b8ae4d410c6d6119269b89cb6c",
     "semantic_hash": ""
   },
   "packages/plugins/editor/src/composables/useExplorer.ts": {
@@ -1311,6 +1311,18 @@
     "mtime": 1772587000.9859579,
     "seen": 1797935779.1241872,
     "ast_hash": "b896e14926d4124fef23712a1c109b56",
+    "semantic_hash": ""
+  },
+  "packages/plugins/editor/src/utils/monaco-languages-helper.ts": {
+    "mtime": 1798180922.9033113,
+    "seen": 1798181013.7457535,
+    "ast_hash": "cb1f5e5622e4584814aa8676459c0294",
+    "semantic_hash": ""
+  },
+  "tests/monaco-languages.test.mjs": {
+    "mtime": 1798180952.2459307,
+    "seen": 1798181013.7459106,
+    "ast_hash": "a18be1cd88df4746fbb4b6b89b866b6d",
     "semantic_hash": ""
   },
   "package-lock.json": {

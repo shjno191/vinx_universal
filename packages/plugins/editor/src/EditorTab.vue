@@ -3,8 +3,14 @@ import { ref, computed, onMounted, onUnmounted, watch, nextTick } from 'vue';
 import * as monaco from 'monaco-editor';
 import { VueMonacoEditor, VueMonacoDiffEditor, loader } from '@guolao/vue-monaco-editor';
 
+import {
+  registerEnhancedJavaAndJspLanguages,
+  buildEditorThemeRules
+} from './utils/monaco-languages-helper';
+
 // Unify Monaco instance so registered languages and themes take effect
 loader.config({ monaco });
+registerEnhancedJavaAndJspLanguages(monaco);
 
 import { open } from '@tauri-apps/plugin-dialog';
 import { invoke } from '@tauri-apps/api/core';
@@ -597,28 +603,16 @@ const openFile = async () => {
 
 const setupEditorTheme = async () => {
     monaco.editor.defineTheme('vinx-dark', {
-        base: 'vs-dark', inherit: true, colors: {},
-        rules: [
-            { token: 'function', foreground: (editorSettings.value?.colors?.function || '#e27a00').replace('#', '') },
-            { token: 'entity.name.function', foreground: (editorSettings.value?.colors?.function || '#e27a00').replace('#', '') },
-            { token: 'variable', foreground: (editorSettings.value?.colors?.variable || '#2a2a2a').replace('#', '') },
-            { token: 'comment', foreground: (editorSettings.value?.colors?.comment || '#3F7F5F').replace('#', '') },
-            { token: 'keyword', foreground: (editorSettings.value?.colors?.keyword || '#000080').replace('#', ''), fontStyle: 'bold' },
-            { token: 'number', foreground: 'B5CEA8' },
-            { token: 'string', foreground: 'CE9178' }
-        ]
+        base: 'vs-dark',
+        inherit: true,
+        colors: {},
+        rules: buildEditorThemeRules('dark', editorSettings.value?.colors)
     });
     monaco.editor.defineTheme('vinx-light', {
-        base: 'vs', inherit: true, colors: {},
-        rules: [
-            { token: 'function', foreground: (editorSettings.value?.colors?.function || '#e27a00').replace('#', '') },
-            { token: 'entity.name.function', foreground: (editorSettings.value?.colors?.function || '#e27a00').replace('#', '') },
-            { token: 'variable', foreground: (editorSettings.value?.colors?.variable || '#2a2a2a').replace('#', '') },
-            { token: 'comment', foreground: (editorSettings.value?.colors?.comment || '#3F7F5F').replace('#', '') },
-            { token: 'keyword', foreground: (editorSettings.value?.colors?.keyword || '#000080').replace('#', ''), fontStyle: 'bold' },
-            { token: 'number', foreground: '000000' },
-            { token: 'string', foreground: 'bb5352' }
-        ]
+        base: 'vs',
+        inherit: true,
+        colors: {},
+        rules: buildEditorThemeRules('light', editorSettings.value?.colors)
     });
     activeEditorTheme.value = globalTheme.value === 'dark' ? 'vinx-dark' : 'vinx-light';
     monaco.editor.setTheme(activeEditorTheme.value);

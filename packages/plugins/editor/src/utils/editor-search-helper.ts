@@ -97,3 +97,61 @@ export function renderHighlightedPreview(
 
   return `${escapeHtml(before)}<mark class="search-match-hl">${escapeHtml(matched)}</mark>${escapeHtml(after)}`;
 }
+
+/**
+ * Parses comma- or pipe-separated exclude path patterns (e.g. "legacy, dist | *.min.js").
+ */
+export function parseExcludePatterns(raw?: string | null): string[] {
+  return String(raw || '')
+    .split(/[,|]/)
+    .map((s) =>
+      s
+        .trim()
+        .replace(/\\/g, '/')
+        .toLowerCase()
+        .replace(/^\.\//, '')
+        .replace(/\/+$/, '')
+    )
+    .filter(Boolean);
+}
+
+/**
+ * Checks whether a relative/full file or folder path should be excluded by the parsed patterns.
+ */
+export function isPathExcluded(
+  relPath: string,
+  patterns: string[],
+  fullPath?: string
+): boolean {
+  if (!patterns || patterns.length === 0) return false;
+  const rel = (relPath || '').replace(/\\/g, '/').toLowerCase().replace(/^\/+|\/+$/g, '');
+  const full = (fullPath || '').replace(/\\/g, '/').toLowerCase().replace(/\/+$/, '');
+  const fileName = rel.includes('/') ? rel.slice(rel.lastIndexOf('/') + 1) : rel;
+
+  for (const f of patterns) {
+    if (f.startsWith('*')) {
+      const suffix = f.slice(1);
+      if (fileName.endsWith(suffix) || rel.endsWith(suffix)) return true;
+      continue;
+    }
+    if (f.startsWith('.') && !f.includes('/')) {
+      if (fileName.endsWith(f) || fileName === f) return true;
+      continue;
+    }
+    if (full && (full === f || full.startsWith(`${f}/`))) {
+      return true;
+    }
+    const cleanRel = f.replace(/^\/+/, '');
+    if (
+      rel === cleanRel ||
+      rel.startsWith(`${cleanRel}/`) ||
+      rel.endsWith(`/${cleanRel}`) ||
+      rel.includes(`/${cleanRel}/`) ||
+      (cleanRel.includes('/') && rel.includes(cleanRel)) ||
+      fileName === cleanRel
+    ) {
+      return true;
+    }
+  }
+  return false;
+}

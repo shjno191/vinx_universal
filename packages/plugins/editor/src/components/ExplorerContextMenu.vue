@@ -9,6 +9,7 @@ import { writeText } from '@tauri-apps/plugin-clipboard-manager';
 const emit = defineEmits<{
   (e: 'open', node: any): void;
   (e: 'compare', mode: 'branch' | 'local' | 'commit', node: any): void;
+  (e: 'copy-files', paths: string[]): void;
 }>();
 
 const closeMenu = () => {
@@ -41,6 +42,16 @@ const handleCompareCommit = () => {
     emit('compare', 'commit', activeContextMenu.value.node);
     closeMenu();
   }
+};
+
+const handleCopyFile = () => {
+  if (!activeContextMenu.value) return;
+  const node = activeContextMenu.value.node;
+  const paths = selectedExplorerPaths.value.has(node.path)
+    ? Array.from(selectedExplorerPaths.value)
+    : [node.path];
+  emit('copy-files', paths);
+  closeMenu();
 };
 
 const handleCopyPath = async () => {
@@ -117,6 +128,11 @@ onUnmounted(() => {
         <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/></svg>
         {{ activeContextMenu.node.is_dir ? 'Expand / Collapse' : 'Open File' }}
       </button>
+      <button class="ctx-item" @click="handleCopyFile">
+        <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="9" y="9" width="13" height="13" rx="2" ry="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg>
+        <span>Copy File</span>
+        <span class="ctx-shortcut">Ctrl+C</span>
+      </button>
       <button class="ctx-item" @click="handleCopyPath">
         <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="9" y="9" width="13" height="13" rx="2" ry="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg>
         Copy Path
@@ -180,6 +196,7 @@ onUnmounted(() => {
 
 .ctx-item:hover { background: rgba(255,255,255,0.1); }
 .ctx-item.danger-hover:hover { background: rgba(248, 113, 113, 0.1); color: #f87171; }
+.ctx-shortcut { margin-left: auto; font-size: 0.7rem; opacity: 0.5; }
 
 
 .ctx-divider { height: 1px; background: rgba(255,255,255,0.08); margin: 3px 0; }

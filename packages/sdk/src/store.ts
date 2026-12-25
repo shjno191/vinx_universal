@@ -1,4 +1,4 @@
-import { ref, shallowRef, watch, computed } from 'vue';
+import { ref, shallowRef, computed } from 'vue';
 import type { 
     EditorSettings, 
     CursorPosition, 
@@ -33,7 +33,7 @@ export const editorSettings = ref<EditorSettings>({
     mouseNavHistory: true,
     indentSize: 4,
     insertSpaces: true,
-    renderWhitespace: false
+    renderWhitespace: true
 });
 
 
@@ -195,25 +195,5 @@ export const revertTKSettings = ref<RevertTKSettings>({
 });
 
 export const loadingTheme = ref<'cute' | 'premium' | 'retro' | 'cyber' | 'nature' | 'orbit'>('cute');
-
-// --- Sync Logic -------------------------------------------------------------
-// Ensure Editor and Git tab always use the same repository path
-watch(projectRootPath, (newVal) => {
-    if (newVal) {
-        const normalized = newVal.replace(/\\/g, '/');
-        if (gitTabRepoPath.value !== normalized) {
-            gitTabRepoPath.value = normalized;
-        }
-    }
-});
-
-watch(gitTabRepoPath, (newVal) => {
-    if (newVal) {
-        const normalized = newVal.replace(/\\/g, '/');
-        if (projectRootPath.value !== normalized) {
-            projectRootPath.value = normalized;
-        }
-    }
-});
 
 

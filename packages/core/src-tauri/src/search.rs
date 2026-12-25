@@ -53,6 +53,8 @@ pub struct SearchInFilesRequest {
     #[serde(default)]
     pub include_pattern: String,
     #[serde(default)]
+    pub exclude_pattern: String,
+    #[serde(default)]
     pub max_results: Option<usize>,
 }
 
@@ -91,10 +93,67 @@ fn is_binary_extension(path: &Path) -> bool {
 }
 
 fn parse_include_filters(raw: &str) -> Vec<String> {
-    raw.split(',')
+    raw.split(|c| c == ',' || c == '|')
         .map(|s| s.trim().to_ascii_lowercase())
         .filter(|s| !s.is_empty())
         .collect()
+}
+
+fn parse_exclude_filters(raw: &str) -> Vec<String> {
+    raw.split(|c| c == ',' || c == '|')
+        .map(|s| {
+            let normalized = s.trim().replace('\\', "/").to_ascii_lowercase();
+            normalized
+                .trim_start_matches("./")
+                .trim_end_matches('/')
+                .to_string()
+        })
+        .filter(|s| !s.is_empty())
+        .collect()
+}
+
+fn matches_exclude_filters(
+    rel_path_lower: &str,
+    full_path_lower: &str,
+    file_name_lower: &str,
+    filters: &[String],
+) -> bool {
+    if filters.is_empty() {
+        return false;
+    }
+    let rel = rel_path_lower.trim_start_matches('/').trim_end_matches('/');
+    let full = full_path_lower.trim_end_matches('/');
+
+    for f in filters {
+        if let Some(suffix) = f.strip_prefix('*') {
+            if file_name_lower.ends_with(suffix) || rel.ends_with(suffix) {
+                return true;
+            }
+            continue;
+        }
+        if f.starts_with('.') && !f.contains('/') {
+            if file_name_lower.ends_with(f) || file_name_lower == f {
+                return true;
+            }
+            continue;
+        }
+        // Full path match (e.g. d:/project/legacy)
+        if full == f || full.starts_with(&format!("{}/", f)) {
+            return true;
+        }
+        // Relative path or folder/file segment match
+        let clean_rel_filter = f.trim_start_matches('/');
+        if rel == clean_rel_filter
+            || rel.starts_with(&format!("{}/", clean_rel_filter))
+            || rel.ends_with(&format!("/{}", clean_rel_filter))
+            || rel.contains(&format!("/{}/", clean_rel_filter))
+            || (clean_rel_filter.contains('/') && rel.contains(clean_rel_filter))
+            || file_name_lower == clean_rel_filter
+        {
+            return true;
+        }
+    }
+    false
 }
 
 fn matches_include_filters(rel_path_lower: &str, file_name_lower: &str, filters: &[String]) -> bool {
@@ -258,6 +317,7 @@ fn run_search_blocking(request: SearchInFilesRequest) -> Result<SearchInFilesRes
         .clamp(1, HARD_MAX_RESULTS);
     let query_lower = query.to_lowercase();
     let include_filters = Arc::new(parse_include_filters(&request.include_pattern));
+    let exclude_filters = Arc::new(parse_exclude_filters(&request.exclude_pattern));
     let case_sensitive = request.case_sensitive;
     let whole_word = request.whole_word;
 
@@ -271,13 +331,15 @@ fn run_search_blocking(request: SearchInFilesRequest) -> Result<SearchInFilesRes
 
     let threads = num_cpus::get().clamp(2, 8);
     let mut builder = WalkBuilder::new(&root);
+    let filter_root = Arc::clone(&root_arc);
+    let filter_excludes = Arc::clone(&exclude_filters);
     builder
         .hidden(false)
         .git_ignore(true)
         .git_global(false)
         .git_exclude(true)
         .threads(threads)
-        .filter_entry(|entry| {
+        .filter_entry(move |entry| {
             if entry.depth() == 0 {
                 return true;
             }
@@ -286,6 +348,27 @@ fn run_search_blocking(request: SearchInFilesRequest) -> Result<SearchInFilesRes
                     if SKIP_DIRS.iter().any(|&skip| skip.eq_ignore_ascii_case(name)) {
                         return false;
                     }
+                }
+            }
+            if !filter_excludes.is_empty() {
+                let entry_path = entry.path();
+                let rel_lower = entry_path
+                    .strip_prefix(filter_root.as_path())
+                    .unwrap_or(entry_path)
+                    .to_string_lossy()
+                    .replace('\\', "/")
+                    .to_ascii_lowercase();
+                let full_lower = entry_path
+                    .to_string_lossy()
+                    .replace('\\', "/")
+                    .to_ascii_lowercase();
+                let name_lower = entry
+                    .file_name()
+                    .to_str()
+                    .unwrap_or("")
+                    .to_ascii_lowercase();
+                if matches_exclude_filters(&rel_lower, &full_lower, &name_lower, &filter_excludes) {
+                    return false;
                 }
             }
             true
@@ -427,4 +510,24 @@ pub async fn search_in_files(request: SearchInFilesRequest) -> Result<SearchInFi
     tauri::async_runtime::spawn_blocking(move || run_search_blocking(request))
         .await
         .map_err(|e| format!("Search task failed: {}", e))?
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_parse_and_match_exclude_filters() {
+        let filters = parse_exclude_filters("src\\legacy, dist | *.min.js | D:\\work\\proj\\ignored_dir\\");
+        assert_eq!(
+            filters,
+            vec!["src/legacy", "dist", "*.min.js", "d:/work/proj/ignored_dir"]
+        );
+
+        assert!(matches_exclude_filters("src/legacy/foo.java", "d:/work/proj/src/legacy/foo.java", "foo.java", &filters));
+        assert!(matches_exclude_filters("packages/dist/app.js", "d:/work/proj/packages/dist/app.js", "app.js", &filters));
+        assert!(matches_exclude_filters("web/js/app.min.js", "d:/work/proj/web/js/app.min.js", "app.min.js", &filters));
+        assert!(matches_exclude_filters("ignored_dir/a.txt", "d:/work/proj/ignored_dir/a.txt", "a.txt", &filters));
+        assert!(!matches_exclude_filters("src/main/app.java", "d:/work/proj/src/main/app.java", "app.java", &filters));
+    }
 }

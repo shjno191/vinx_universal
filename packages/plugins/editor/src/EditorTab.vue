@@ -12,7 +12,7 @@ import {
 loader.config({ monaco });
 registerEnhancedJavaAndJspLanguages(monaco);
 
-import { open } from '@tauri-apps/plugin-dialog';
+import { open, ask } from '@tauri-apps/plugin-dialog';
 import { invoke } from '@tauri-apps/api/core';
 
 // Composables & Utils
@@ -40,6 +40,8 @@ import {
   normalizeSearchRoot,
   groupSearchMatchesByFile,
   renderHighlightedPreview,
+  parseExcludePatterns,
+  isPathExcluded,
   type EditorSearchMatch,
   type SearchInFilesResponse
 } from './utils/editor-search-helper';
@@ -108,7 +110,7 @@ const isTabActive = () => {
 };
 
 const { searchRepoFiles } = useGit();
-const { readFile, writeFileWithEncoding } = useFileSystem();
+const { readFile, readFileWithEncoding, writeFileWithEncoding } = useFileSystem();
 const { copyToClipboard, readFromClipboard } = useClipboard();
 const { saveSettings } = useSettings();
 
@@ -162,7 +164,23 @@ const searchContentResults = ref<EditorSearchMatch[]>([]);
 const isSearchingContent = ref(false);
 const searchCaseSensitive = ref(false);
 const searchWholeWord = ref(false);
+const SEARCH_EXCLUDE_STORAGE_KEY = 'vinx_editor_search_exclude_pattern';
+const loadSavedSearchExcludePattern = (): string => {
+  try {
+    return localStorage.getItem(SEARCH_EXCLUDE_STORAGE_KEY) || '';
+  } catch {
+    return '';
+  }
+};
 const searchIncludePattern = ref('');
+const searchExcludePattern = ref(loadSavedSearchExcludePattern());
+watch(searchExcludePattern, (val) => {
+  try {
+    localStorage.setItem(SEARCH_EXCLUDE_STORAGE_KEY, val || '');
+  } catch {
+    // Ignore storage quota errors
+  }
+});
 const searchError = ref('');
 const searchStats = ref<{
   totalMatches: number;
@@ -221,15 +239,66 @@ const isRefreshingExplorer = ref(false);
 const handleRefreshExplorer = async () => {
   if (isRefreshingExplorer.value) return;
   isRefreshingExplorer.value = true;
+  const spinPromise = new Promise((resolve) => setTimeout(resolve, 450));
+  let reloadedCount = 0;
+  let skippedCount = 0;
+
   try {
-    await Promise.all([
-      Promise.resolve(refreshTree()),
-      new Promise((resolve) => setTimeout(resolve, 450))
-    ]);
-    showEditorToast(
-      projectRoot.value ? 'Refreshed Explorer' : 'No project folder open to refresh',
-      projectRoot.value ? 'success' : 'info'
-    );
+    await Promise.resolve(refreshTree());
+
+    const openFileTabs = tabs.value.filter((t) => Boolean(t.path) && !t.isDiff);
+    for (const tab of openFileTabs) {
+      if (!tab.path) continue;
+      try {
+        let diskContent = '';
+        let diskEncoding = tab.encoding || 'UTF-8';
+        try {
+          const res = await readFileWithEncoding(tab.path);
+          diskContent = res.content;
+          diskEncoding = res.encoding || 'UTF-8';
+        } catch {
+          diskContent = await readFile(tab.path);
+        }
+
+        if (tab.isModified && tab.content !== diskContent) {
+          const confirmReload = await ask(
+            `File "${tab.name}" has unsaved changes.\n\nReload from disk and discard your unsaved changes?`,
+            {
+              title: 'Unsaved Changes',
+              kind: 'warning',
+              okLabel: 'Reload',
+              cancelLabel: 'Keep Local'
+            }
+          );
+          if (!confirmReload) {
+            skippedCount++;
+            continue;
+          }
+        }
+
+        tab.content = diskContent;
+        tab.encoding = diskEncoding;
+        tab.isModified = false;
+        reloadedCount++;
+      } catch (err) {
+        console.warn(`[Editor] Failed to reload ${tab.path}:`, err);
+      }
+    }
+
+    await spinPromise;
+
+    if (reloadedCount > 0 && skippedCount > 0) {
+      showEditorToast(`Reloaded ${reloadedCount} file(s), kept ${skippedCount} unsaved`, 'info');
+    } else if (reloadedCount > 0) {
+      showEditorToast(`Refreshed & reloaded ${reloadedCount} file(s) from disk`, 'success');
+    } else if (skippedCount > 0) {
+      showEditorToast(`Kept ${skippedCount} unsaved file(s)`, 'info');
+    } else {
+      showEditorToast(
+        projectRoot.value ? 'Refreshed Explorer' : 'Nothing to refresh',
+        projectRoot.value ? 'success' : 'info'
+      );
+    }
   } finally {
     isRefreshingExplorer.value = false;
   }
@@ -475,10 +544,17 @@ const jumpToFunction = (fn: FunctionSymbolItem) => {
 
 
 
-const searchFiles = async (query: string) => {
+const searchFiles = async (query: string, excludeRaw: string = searchExcludePattern.value) => {
+    const excludePatterns = parseExcludePatterns(excludeRaw);
     let results: string[] = [];
     if (gitTabRepoPath.value && query.trim()) {
-        results = await searchRepoFiles(query);
+        const repoResults = await searchRepoFiles(query);
+        results = excludePatterns.length > 0
+            ? repoResults.filter((relPath) => {
+                const fullPath = projectRootPath.value ? `${projectRootPath.value}/${relPath}` : relPath;
+                return !isPathExcluded(relPath, excludePatterns, fullPath);
+              })
+            : repoResults;
     }
     
     if (results.length === 0 && projectRoot.value) {
@@ -487,8 +563,13 @@ const searchFiles = async (query: string) => {
         const traverse = (node: any) => {
             if (all.length >= 100) return;
             if (hiddenExplorerPaths.value.includes(node.path)) return;
+            const relPath = node.path.length > projectRootPath.value.length
+                ? node.path.substring(projectRootPath.value.length + 1).replace(/\\/g, '/')
+                : '';
+            if (relPath && excludePatterns.length > 0 && isPathExcluded(relPath, excludePatterns, node.path)) {
+                return;
+            }
             if (!node.is_dir) {
-                const relPath = node.path.substring(projectRootPath.value.length + 1).replace(/\\/g, '/');
                 if (!q || relPath.toLowerCase().includes(q) || node.name.toLowerCase().includes(q)) {
                     all.push(relPath);
                 }
@@ -504,7 +585,7 @@ const searchFiles = async (query: string) => {
 
 watch(showFilePalette, async (val) => {
     if (val) {
-        paletteResults.value = await searchFiles(paletteQuery.value);
+        paletteResults.value = await searchFiles(paletteQuery.value, searchExcludePattern.value);
         paletteSelectedIndex.value = 0;
         nextTick(() => {
             if (paletteInput.value) {
@@ -515,8 +596,9 @@ watch(showFilePalette, async (val) => {
     }
 });
 
-watch(paletteQuery, async (val) => {
-    paletteResults.value = await searchFiles(val);
+watch([paletteQuery, searchExcludePattern], async ([val, excl]) => {
+    if (!showFilePalette.value) return;
+    paletteResults.value = await searchFiles(val, excl);
     paletteSelectedIndex.value = 0;
 });
 
@@ -571,7 +653,15 @@ const currentBranchName = computed(() => gitBranches.value.find(b => b.isCurrent
 const editorOptions = computed(() => ({
     tabSize: editorSettings.value.indentSize,
     insertSpaces: editorSettings.value.insertSpaces,
-    renderWhitespace: editorSettings.value.renderWhitespace ? 'all' : 'selection',
+    detectIndentation: true,
+    autoIndent: 'keep' as const,
+    formatOnPaste: false,
+    formatOnType: false,
+    renderWhitespace: editorSettings.value.renderWhitespace !== false ? ('all' as const) : ('selection' as const),
+    guides: {
+      indentation: true,
+      highlightActiveIndentation: true
+    },
     automaticLayout: true,
     scrollBeyondLastLine: false,
     fontSize: 13,
@@ -581,15 +671,30 @@ const editorOptions = computed(() => ({
 
 
 // --- Methods -----------------------------------------------------------------
+const normalizeFolderPath = (p: string) =>
+  (p || '').trim().replace(/\\/g, '/').replace(/\/+$/, '').toLowerCase();
+
 const openProject = async () => {
   const selected = await open({ directory: true, multiple: false, title: 'Open Project' });
   if (selected && typeof selected === 'string') {
     projectRootPath.value = selected;
     showExplorer.value = true;
     try {
-      const toplevel = await invoke<string>('git_execute', { args: ['rev-parse', '--show-toplevel'], cwd: selected });
-      gitTabRepoPath.value = toplevel?.trim() || '';
-    } catch (_) { gitTabRepoPath.value = ''; }
+      const toplevel = await invoke<string>('git_execute', {
+        args: ['rev-parse', '--show-toplevel'],
+        cwd: selected
+      });
+      // Only enable git if the selected folder itself is a git repository root
+      if (toplevel && normalizeFolderPath(toplevel) === normalizeFolderPath(selected)) {
+        gitTabRepoPath.value = selected;
+      } else {
+        gitTabRepoPath.value = '';
+        gitBranches.value = [];
+      }
+    } catch (_) {
+      gitTabRepoPath.value = '';
+      gitBranches.value = [];
+    }
     setupEditorTheme();
   }
 };
@@ -1519,18 +1624,42 @@ const runLargePasteWithModal = async (
 };
 
 const handleMonacoPasteCapture = (e: ClipboardEvent, pane: 'left' | 'right') => {
-  const pasted = e.clipboardData?.getData('text/plain') || '';
-  if (!pasted || pasted.length < LARGE_PASTE_THRESHOLD) return;
+  const targetEl = e.target as HTMLElement | null;
+  // Do not intercept paste inside Monaco's Find/Replace or Rename input boxes
+  if (targetEl?.closest('.find-widget, .rename-box, .quick-input-widget')) return;
+
+  const pasted = e.clipboardData?.getData('text/plain');
+  if (!pasted) return;
 
   const tab = getTabByPane(pane);
   if (!tab || tab.isDiff || tab.isExcelMode) return;
 
-  e.preventDefault();
-  e.stopPropagation();
-
   const editor = editors[pane];
   const model = editor?.getModel?.();
   const selection = editor?.getSelection?.();
+
+  e.preventDefault();
+  e.stopPropagation();
+
+  // Normal paste: insert verbatim via executeEdits so tabs and spaces stay 100% identical to source
+  if (pasted.length < LARGE_PASTE_THRESHOLD) {
+    if (editor && model && selection) {
+      editor.pushUndoStop();
+      editor.executeEdits('exact-paste', [
+        {
+          range: selection,
+          text: pasted,
+          forceMoveMarkers: true
+        }
+      ]);
+      editor.pushUndoStop();
+      tab.isModified = true;
+    } else {
+      tab.content = (tab.content || '') + pasted;
+      tab.isModified = true;
+    }
+    return;
+  }
 
   void runLargePasteWithModal(pasted, 'Text Editor', (finalText) => {
     if (editor && model && selection) {
@@ -1735,6 +1864,10 @@ const recordCursorPosition = (pane: 'left' | 'right', line: number, column: numb
 const handleEditorMount = (editor: any, pane: 'left' | 'right') => {
   editors[pane] = editor;
   setupCtrlClick(editor);
+  const initialModel = editor.getModel?.();
+  if (initialModel && initialModel.getValueLength() > 0) {
+    initialModel.detectIndentation(editorSettings.value.insertSpaces, editorSettings.value.indentSize);
+  }
   editor.onDidFocusEditorText(() => { focusedPane.value = pane; });
   
   editor.onMouseDown((e: any) => {
@@ -1760,8 +1893,11 @@ const handleEditorMount = (editor: any, pane: 'left' | 'right') => {
     if (!editor.hasTextFocus()) return; // Ignore programmatic changes like tab switching
 
     const curTab = pane === 'left' ? activeTabLeft.value : activeTabRight.value;
-    if (curTab && curTab.isTemp) {
-      curTab.isTemp = false;
+    if (curTab) {
+      curTab.isModified = true;
+      if (curTab.isTemp) {
+        curTab.isTemp = false;
+      }
     }
   });
 
@@ -2056,6 +2192,30 @@ const handleKeyDown = (e: KeyboardEvent) => {
     return;
   }
 
+  // Ctrl+C copies selected file(s) in Explorer to Windows clipboard
+  if (
+    (e.ctrlKey || e.metaKey) &&
+    !e.altKey &&
+    !e.shiftKey &&
+    e.key.toLowerCase() === 'c' &&
+    activeSidebar.value === 'explorer' &&
+    selectedExplorerPaths.value.size > 0
+  ) {
+    const activeEl = document.activeElement as HTMLElement | null;
+    const isEditingText =
+      activeEl instanceof HTMLInputElement ||
+      activeEl instanceof HTMLTextAreaElement ||
+      Boolean(activeEl?.closest('.monaco-editor')) ||
+      Boolean(activeEl?.closest('.excel-mode-view'));
+    const hasDomSelection = Boolean(window.getSelection()?.toString());
+    if (!isEditingText && !hasDomSelection) {
+      e.preventDefault();
+      e.stopPropagation();
+      void copyExplorerFiles(Array.from(selectedExplorerPaths.value));
+      return;
+    }
+  }
+
   // F5 refreshes explorer tree (same as clicking Refresh button)
   if (e.key === 'F5' && !e.ctrlKey && !e.altKey && !e.metaKey && !e.shiftKey) {
     e.preventDefault();
@@ -2217,6 +2377,7 @@ const performGlobalSearch = async () => {
                 caseSensitive: searchCaseSensitive.value,
                 wholeWord: searchWholeWord.value,
                 includePattern: searchIncludePattern.value.trim(),
+                excludePattern: searchExcludePattern.value.trim(),
                 maxResults: 500
             }
         });
@@ -2247,7 +2408,7 @@ const performGlobalSearch = async () => {
 };
 
 watch(
-    [searchContentQuery, searchCaseSensitive, searchWholeWord, searchIncludePattern],
+    [searchContentQuery, searchCaseSensitive, searchWholeWord, searchIncludePattern, searchExcludePattern],
     ([q]) => {
         if (activeSidebar.value !== 'search') return;
         if (searchDebounceTimer) {
@@ -2301,10 +2462,14 @@ const handleSidebarClick = (sidebar: 'explorer' | 'search') => {
 const handlePaletteKeyDown = (e: KeyboardEvent) => {
     if (e.key === 'ArrowDown') {
         e.preventDefault();
-        paletteSelectedIndex.value = (paletteSelectedIndex.value + 1) % paletteResults.value.length;
+        if (paletteResults.value.length > 0) {
+            paletteSelectedIndex.value = (paletteSelectedIndex.value + 1) % paletteResults.value.length;
+        }
     } else if (e.key === 'ArrowUp') {
         e.preventDefault();
-        paletteSelectedIndex.value = (paletteSelectedIndex.value - 1 + paletteResults.value.length) % paletteResults.value.length;
+        if (paletteResults.value.length > 0) {
+            paletteSelectedIndex.value = (paletteSelectedIndex.value - 1 + paletteResults.value.length) % paletteResults.value.length;
+        }
     } else if (e.key === 'Enter') {
         if (paletteResults.value[paletteSelectedIndex.value]) {
             openFileByPath(projectRootPath.value + '/' + paletteResults.value[paletteSelectedIndex.value]);
@@ -2330,6 +2495,21 @@ const handleExplorerCompare = async (mode: 'branch' | 'local' | 'commit', node: 
   const tab = tabs.value.find(t => t.path === node.path);
   if (tab) {
     handleGitCompare(mode, tab);
+  }
+};
+
+const copyExplorerFiles = async (paths: string[]) => {
+  const cleanPaths = (paths || []).filter(Boolean);
+  if (cleanPaths.length === 0) return;
+  try {
+    const count = await invoke<number>('copy_files_to_clipboard', { paths: cleanPaths });
+    showEditorToast(
+      count === 1 ? 'Copied file to clipboard' : `Copied ${count} files to clipboard`,
+      'success'
+    );
+  } catch (err) {
+    console.error('[Explorer] Failed to copy files:', err);
+    showEditorToast('Failed to copy file to clipboard', 'error');
   }
 };
 
@@ -2838,7 +3018,7 @@ const handleContainerDrop = async (e: DragEvent) => {
           </div>
         </div>
         
-        <div class="explorer-body">
+        <div class="explorer-body" tabindex="0">
           <div class="explorer-root-label" v-if="projectRoot" @click="toggleFolder(projectRoot)">
             <span class="explorer-folder-arrow" v-html="expandedPaths.has(projectRoot.path) ? Icons.ChevronDown : Icons.ChevronRight"></span>
             <span class="root-icon" v-html="expandedPaths.has(projectRoot.path) ? Icons.FolderOpen : Icons.Folder"></span>
@@ -2947,6 +3127,16 @@ const handleContainerDrop = async (e: DragEvent) => {
             />
           </div>
 
+          <div class="search-filter-row">
+            <input
+              v-model="searchExcludePattern"
+              class="search-include-input"
+              placeholder="Paths to exclude (e.g. legacy, dist | *.min.js)"
+              title="Skip files or folders matching these paths (separate multiple entries with , or |)"
+              @keydown.enter="performGlobalSearch"
+            />
+          </div>
+
           <div v-if="searchError" class="search-error-banner">
             {{ searchError }}
           </div>
@@ -3008,7 +3198,7 @@ const handleContainerDrop = async (e: DragEvent) => {
 
     <div class="sidebar-resizer" v-if="showExplorer" @mousedown="handleSidebarResize"></div>
 
-    <ExplorerContextMenu @open="(node) => openFileByPath(node.path)" @compare="handleExplorerCompare" />
+    <ExplorerContextMenu @open="(node) => openFileByPath(node.path)" @compare="handleExplorerCompare" @copy-files="copyExplorerFiles" />
     <TabContextMenu @close-all="closeAllTabs" @move-left="moveToPane($event, 'left')" @move-right="moveToPane($event, 'right')" />
     
     <GitSelectionModal 
@@ -3041,6 +3231,17 @@ const handleContainerDrop = async (e: DragEvent) => {
                             class="palette-input" 
                             placeholder="Search files..." 
                             autofocus
+                            @keydown="handlePaletteKeyDown"
+                        />
+                        <span class="palette-count" v-if="paletteResults.length">{{ paletteResults.length }}</span>
+                    </div>
+                    <div class="palette-exclude-wrapper">
+                        <span class="palette-exclude-label">Exclude</span>
+                        <input
+                            v-model="searchExcludePattern"
+                            class="palette-exclude-input"
+                            placeholder="Paths to exclude (separate by , or | e.g. legacy, dist | *.min.js)"
+                            title="Skip files or folders matching these paths (separate multiple entries with , or |)"
                             @keydown="handlePaletteKeyDown"
                         />
                     </div>
@@ -3809,6 +4010,32 @@ const handleContainerDrop = async (e: DragEvent) => {
 
 .fn-symbol { font-family: serif; font-size: 1.2rem; font-weight: bold; color: var(--accent-color); opacity: 0.9; }
 .palette-count { font-size: 0.75rem; opacity: 0.5; padding: 2px 6px; border-radius: 4px; background: rgba(255,255,255,0.08); }
+.palette-exclude-wrapper {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 14px;
+  border-bottom: 1px solid rgba(128,128,128,0.14);
+  background: rgba(128,128,128,0.05);
+}
+.palette-exclude-label {
+  font-size: 0.68rem;
+  font-weight: 800;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  opacity: 0.6;
+  flex-shrink: 0;
+}
+.palette-exclude-input {
+  flex: 1;
+  min-width: 0;
+  background: transparent;
+  border: none;
+  color: var(--text-color);
+  font-size: 0.76rem;
+  outline: none;
+  opacity: 0.9;
+}
 .fn-badge { font-size: 0.65rem; font-weight: 800; text-transform: uppercase; background: rgba(226, 122, 0, 0.2); color: #e27a00; padding: 2px 6px; border-radius: 4px; border: 1px solid rgba(226, 122, 0, 0.4); flex-shrink: 0; }
 .fn-name { display: flex; align-items: center; gap: 8px; font-weight: 700; color: var(--text-color); }
 .fn-line-tag { font-size: 0.65rem; font-weight: 600; opacity: 0.6; color: var(--accent-color); }

@@ -660,6 +660,46 @@ fn take_startup_files(state: tauri::State<'_, StartupDropFiles>) -> Vec<String> 
 }
 
 #[tauri::command]
+fn copy_files_to_clipboard(paths: Vec<String>) -> Result<usize, String> {
+    let valid_paths: Vec<String> = paths
+        .into_iter()
+        .map(|p| p.trim().to_string())
+        .filter(|p| !p.is_empty() && Path::new(p).exists())
+        .collect();
+
+    if valid_paths.is_empty() {
+        return Err("No valid files or folders to copy".to_string());
+    }
+
+    #[cfg(target_os = "windows")]
+    {
+        use std::os::windows::process::CommandExt;
+        use std::process::Command;
+        const CREATE_NO_WINDOW: u32 = 0x08000000;
+
+        let joined = valid_paths.join("\n");
+        let ps_script = "$paths = @($env:VINX_CLIPBOARD_PATHS -split \"`r?`n\" | Where-Object { $_ -ne '' }); if ($paths.Count -gt 0) { Set-Clipboard -LiteralPath $paths }";
+
+        let mut command = Command::new("powershell");
+        command
+            .arg("-NoProfile")
+            .arg("-STA")
+            .arg("-Command")
+            .arg(ps_script)
+            .env("VINX_CLIPBOARD_PATHS", joined)
+            .creation_flags(CREATE_NO_WINDOW);
+
+        let output = command.output().map_err(|e| format!("Failed to invoke PowerShell: {}", e))?;
+        if !output.status.success() {
+            let err = String::from_utf8_lossy(&output.stderr);
+            return Err(format!("Failed to copy files to clipboard: {}", err.trim()));
+        }
+    }
+
+    Ok(valid_paths.len())
+}
+
+#[tauri::command]
 fn create_dir_all(path: String) -> Result<(), String> {
     fs::create_dir_all(path).map_err(|e| e.to_string())
 }
@@ -689,6 +729,7 @@ pub fn run() {
             get_app_config_dir,
             take_startup_files,
             save_file_content,
+            copy_files_to_clipboard,
             create_dir_all,
             open_excel_at_sheet,
             open_settings_file,

@@ -1,7 +1,9 @@
 import { describe, expect, it } from 'vitest';
 import {
   groupSearchMatchesByFile,
+  isPathExcluded,
   normalizeSearchRoot,
+  parseExcludePatterns,
   renderHighlightedPreview,
 } from '../packages/plugins/editor/src/utils/editor-search-helper.ts';
 
@@ -61,5 +63,16 @@ describe('editor-search-helper', () => {
     expect(unicodeHtml).toBe(
       '<mark class="search-match-hl">\u5546\u54c1</mark>\u30b3\u30fc\u30c9 = 1'
     );
+  });
+
+  it('parses comma/pipe-separated exclude paths and filters matching files and folders', () => {
+    const patterns = parseExcludePatterns('src\\legacy, dist | *.min.js | D:\\work\\proj\\ignored_dir\\');
+    expect(patterns).toEqual(['src/legacy', 'dist', '*.min.js', 'd:/work/proj/ignored_dir']);
+
+    expect(isPathExcluded('src/legacy/Main.java', patterns, 'D:\\work\\proj\\src\\legacy\\Main.java')).toBe(true);
+    expect(isPathExcluded('packages/dist/app.js', patterns)).toBe(true);
+    expect(isPathExcluded('web/js/bundle.min.js', patterns)).toBe(true);
+    expect(isPathExcluded('ignored_dir/test.jsp', patterns, 'D:\\work\\proj\\ignored_dir\\test.jsp')).toBe(true);
+    expect(isPathExcluded('src/main/Main.java', patterns, 'D:\\work\\proj\\src\\main\\Main.java')).toBe(false);
   });
 });

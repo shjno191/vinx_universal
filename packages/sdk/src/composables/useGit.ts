@@ -318,10 +318,18 @@ export function useGit() {
     }
   };
 
-  // Auto-refresh when repo path changes (e.g. from Editor or opening new repo)
+  // Auto-refresh when repo path changes; clear git state when folder has no git
   watch(gitTabRepoPath, (newVal) => {
     if (newVal) {
       refresh();
+    } else {
+      gitStatus.value = [];
+      changedFiles.value = [];
+      stagedFiles.value = [];
+      branches.value = [];
+      gitBranches.value = [];
+      history.value = [];
+      currentBranch.value = '';
     }
   });
 

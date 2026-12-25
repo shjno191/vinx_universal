@@ -2,8 +2,10 @@ import { describe, expect, it } from 'vitest';
 import {
   groupSearchMatchesByFile,
   isPathExcluded,
+  isPathIncluded,
   normalizeSearchRoot,
   parseExcludePatterns,
+  parseIncludePatterns,
   renderHighlightedPreview,
 } from '../packages/plugins/editor/src/utils/editor-search-helper.ts';
 
@@ -74,5 +76,16 @@ describe('editor-search-helper', () => {
     expect(isPathExcluded('web/js/bundle.min.js', patterns)).toBe(true);
     expect(isPathExcluded('ignored_dir/test.jsp', patterns, 'D:\\work\\proj\\ignored_dir\\test.jsp')).toBe(true);
     expect(isPathExcluded('src/main/Main.java', patterns, 'D:\\work\\proj\\src\\main\\Main.java')).toBe(false);
+  });
+
+  it('parses comma/pipe-separated include patterns and matches files accurately', () => {
+    const patterns = parseIncludePatterns('*.java, .jsp | src/main');
+    expect(patterns).toEqual(['*.java', '.jsp', 'src/main']);
+
+    expect(isPathIncluded('src/app/Test.java', patterns)).toBe(true);
+    expect(isPathIncluded('web/index.jsp', patterns)).toBe(true);
+    expect(isPathIncluded('src/main/config.xml', patterns)).toBe(true);
+    expect(isPathIncluded('web/style.css', patterns)).toBe(false);
+    expect(isPathIncluded('anything.txt', [])).toBe(true);
   });
 });

@@ -99,6 +99,58 @@ export function renderHighlightedPreview(
 }
 
 /**
+ * Parses comma- or pipe-separated include path/extension patterns (e.g. "*.java, *.jsp | src/main").
+ */
+export function parseIncludePatterns(raw?: string | null): string[] {
+  return String(raw || '')
+    .split(/[,|]/)
+    .map((s) =>
+      s
+        .trim()
+        .replace(/\\/g, '/')
+        .toLowerCase()
+        .replace(/^\.\//, '')
+        .replace(/\/+$/, '')
+    )
+    .filter(Boolean);
+}
+
+/**
+ * Checks whether a relative/full file path matches at least one include pattern.
+ * Returns true when patterns is empty.
+ */
+export function isPathIncluded(
+  relPath: string,
+  patterns: string[],
+  fullPath?: string
+): boolean {
+  if (!patterns || patterns.length === 0) return true;
+  const rel = (relPath || '').replace(/\\/g, '/').toLowerCase().replace(/^\/+|\/+$/g, '');
+  const full = (fullPath || '').replace(/\\/g, '/').toLowerCase().replace(/\/+$/, '');
+  const fileName = rel.includes('/') ? rel.slice(rel.lastIndexOf('/') + 1) : rel;
+
+  for (const f of patterns) {
+    if (f.startsWith('*')) {
+      const suffix = f.slice(1);
+      if (fileName.endsWith(suffix) || rel.endsWith(suffix)) return true;
+      continue;
+    }
+    if (f.startsWith('.') && !f.includes('/')) {
+      if (fileName.endsWith(f) || fileName === f) return true;
+      continue;
+    }
+    if (full && (full === f || full.startsWith(`${f}/`))) {
+      return true;
+    }
+    const cleanRel = f.replace(/^\/+/, '');
+    if (rel.includes(cleanRel) || fileName.includes(cleanRel)) {
+      return true;
+    }
+  }
+  return false;
+}
+
+/**
  * Parses comma- or pipe-separated exclude path patterns (e.g. "legacy, dist | *.min.js").
  */
 export function parseExcludePatterns(raw?: string | null): string[] {

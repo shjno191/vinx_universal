@@ -40,6 +40,8 @@ import {
   normalizeSearchRoot,
   groupSearchMatchesByFile,
   renderHighlightedPreview,
+  parseIncludePatterns,
+  isPathIncluded,
   parseExcludePatterns,
   isPathExcluded,
   type EditorSearchMatch,
@@ -164,16 +166,24 @@ const searchContentResults = ref<EditorSearchMatch[]>([]);
 const isSearchingContent = ref(false);
 const searchCaseSensitive = ref(false);
 const searchWholeWord = ref(false);
+const SEARCH_INCLUDE_STORAGE_KEY = 'vinx_editor_search_include_pattern';
 const SEARCH_EXCLUDE_STORAGE_KEY = 'vinx_editor_search_exclude_pattern';
-const loadSavedSearchExcludePattern = (): string => {
+const loadSavedStorageString = (key: string): string => {
   try {
-    return localStorage.getItem(SEARCH_EXCLUDE_STORAGE_KEY) || '';
+    return localStorage.getItem(key) || '';
   } catch {
     return '';
   }
 };
-const searchIncludePattern = ref('');
-const searchExcludePattern = ref(loadSavedSearchExcludePattern());
+const searchIncludePattern = ref(loadSavedStorageString(SEARCH_INCLUDE_STORAGE_KEY));
+const searchExcludePattern = ref(loadSavedStorageString(SEARCH_EXCLUDE_STORAGE_KEY));
+watch(searchIncludePattern, (val) => {
+  try {
+    localStorage.setItem(SEARCH_INCLUDE_STORAGE_KEY, val || '');
+  } catch {
+    // Ignore storage quota errors
+  }
+});
 watch(searchExcludePattern, (val) => {
   try {
     localStorage.setItem(SEARCH_EXCLUDE_STORAGE_KEY, val || '');
@@ -544,17 +554,26 @@ const jumpToFunction = (fn: FunctionSymbolItem) => {
 
 
 
-const searchFiles = async (query: string, excludeRaw: string = searchExcludePattern.value) => {
+const searchFiles = async (
+    query: string,
+    includeRaw: string = searchIncludePattern.value,
+    excludeRaw: string = searchExcludePattern.value
+) => {
+    const includePatterns = parseIncludePatterns(includeRaw);
     const excludePatterns = parseExcludePatterns(excludeRaw);
     let results: string[] = [];
     if (gitTabRepoPath.value && query.trim()) {
         const repoResults = await searchRepoFiles(query);
-        results = excludePatterns.length > 0
-            ? repoResults.filter((relPath) => {
-                const fullPath = projectRootPath.value ? `${projectRootPath.value}/${relPath}` : relPath;
-                return !isPathExcluded(relPath, excludePatterns, fullPath);
-              })
-            : repoResults;
+        results = repoResults.filter((relPath) => {
+            const fullPath = projectRootPath.value ? `${projectRootPath.value}/${relPath}` : relPath;
+            if (excludePatterns.length > 0 && isPathExcluded(relPath, excludePatterns, fullPath)) {
+                return false;
+            }
+            if (includePatterns.length > 0 && !isPathIncluded(relPath, includePatterns, fullPath)) {
+                return false;
+            }
+            return true;
+        });
     }
     
     if (results.length === 0 && projectRoot.value) {
@@ -570,6 +589,9 @@ const searchFiles = async (query: string, excludeRaw: string = searchExcludePatt
                 return;
             }
             if (!node.is_dir) {
+                if (includePatterns.length > 0 && !isPathIncluded(relPath, includePatterns, node.path)) {
+                    return;
+                }
                 if (!q || relPath.toLowerCase().includes(q) || node.name.toLowerCase().includes(q)) {
                     all.push(relPath);
                 }
@@ -585,7 +607,11 @@ const searchFiles = async (query: string, excludeRaw: string = searchExcludePatt
 
 watch(showFilePalette, async (val) => {
     if (val) {
-        paletteResults.value = await searchFiles(paletteQuery.value, searchExcludePattern.value);
+        paletteResults.value = await searchFiles(
+            paletteQuery.value,
+            searchIncludePattern.value,
+            searchExcludePattern.value
+        );
         paletteSelectedIndex.value = 0;
         nextTick(() => {
             if (paletteInput.value) {
@@ -596,9 +622,9 @@ watch(showFilePalette, async (val) => {
     }
 });
 
-watch([paletteQuery, searchExcludePattern], async ([val, excl]) => {
+watch([paletteQuery, searchIncludePattern, searchExcludePattern], async ([val, incl, excl]) => {
     if (!showFilePalette.value) return;
-    paletteResults.value = await searchFiles(val, excl);
+    paletteResults.value = await searchFiles(val, incl, excl);
     paletteSelectedIndex.value = 0;
 });
 
@@ -3236,6 +3262,16 @@ const handleContainerDrop = async (e: DragEvent) => {
                         <span class="palette-count" v-if="paletteResults.length">{{ paletteResults.length }}</span>
                     </div>
                     <div class="palette-exclude-wrapper">
+                        <span class="palette-exclude-label">Include</span>
+                        <input
+                            v-model="searchIncludePattern"
+                            class="palette-exclude-input"
+                            placeholder="Files/paths to include (separate by , or | e.g. *.java, *.jsp | src/main)"
+                            title="Only include files or folders matching these paths (separate multiple entries with , or |)"
+                            @keydown="handlePaletteKeyDown"
+                        />
+                    </div>
+                    <div class="palette-exclude-wrapper">
                         <span class="palette-exclude-label">Exclude</span>
                         <input
                             v-model="searchExcludePattern"
@@ -4024,6 +4060,7 @@ const handleContainerDrop = async (e: DragEvent) => {
   text-transform: uppercase;
   letter-spacing: 0.04em;
   opacity: 0.6;
+  width: 56px;
   flex-shrink: 0;
 }
 .palette-exclude-input {
